@@ -66,6 +66,16 @@ func (m *Manager) humansOn(s Snapshot) []string {
 	})
 }
 
+// onPR is everyone the PR has as a reviewer, bots included: requested, or approved
+// (GitHub drops a reviewer from the requests once they review). The author never counts.
+func onPR(s Snapshot) []string {
+	have := slices.Clone(s.Requested)
+	for _, a := range s.Approvals {
+		have = union(have, a.User)
+	}
+	return slices.DeleteFunc(have, func(u string) bool { return strings.EqualFold(u, s.Author) })
+}
+
 // rosterPick tops the PR up from its repo's roster to the roster's count,
 // counting the humans it already has, and moves the repo's cursor.
 func (m *Manager) rosterPick(h Handoff, author string, have []string) []string {
@@ -112,8 +122,9 @@ func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.P
 	}
 	switch {
 	case !h.HumansRequested && s.Ready():
-		humans, have := h.Reviewers, m.humansOn(s)
-		if !h.ReviewersSet && len(humans) == 0 {
+		// Nobody who already reviewed is asked again; the bot is TLM's to ask (askBot), not the list's.
+		humans, have := without(h.Reviewers, append(without(onPR(s), s.Requested...), m.cfg.LastMile.BotReviewer)...), m.humansOn(s)
+		if !h.ReviewersSet && len(h.Reviewers) == 0 {
 			humans = m.rosterPick(*h, s.Author, have)
 		}
 		switch {
@@ -130,7 +141,8 @@ func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.P
 	case h.HumansRequested && h.ReviewersPending:
 		// The edit's diff against the PR: whoever it names and isn't on it is asked, and
 		// whoever is requested and not named comes off, whoever added them.
-		want, on := h.Reviewers, m.humansOn(s)
+		bot := m.cfg.LastMile.BotReviewer // TLM's to ask and keep: never added or dropped by an edit
+		want, on := append(without(h.Reviewers, bot), bot), onPR(s)
 		add := without(want, append(on, h.Removed...)...)
 		var drop []string
 		for _, u := range s.Requested {
@@ -259,7 +271,7 @@ func (m *Manager) setReviewers(id string, want []string) (Handoff, error) {
 	// that the next tick would find missing and call removed again.
 	have := h.Reviewers
 	if h.Snapshot != nil {
-		have = union(have, m.humansOn(*h.Snapshot)...)
+		have = union(have, onPR(*h.Snapshot)...)
 	}
 	newly := without(want, have...)
 	h.Removed, h.Requested = without(h.Removed, newly...), without(h.Requested, newly...)

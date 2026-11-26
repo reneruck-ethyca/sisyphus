@@ -71,7 +71,7 @@ export type Handoff = {
 
 export type HandoffView = Handoff & {
   over: boolean; can_merge?: boolean; reviewing: string[] | null; depth: number; waiting_on?: string; dirty_hash?: string;
-  agent_running?: string; agent_started?: string;
+  agent_running?: string; agent_started?: string; bot?: string;
 };
 
 export type PRGroup = { label: string; prs: PRView[] };

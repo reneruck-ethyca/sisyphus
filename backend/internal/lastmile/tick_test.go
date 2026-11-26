@@ -510,12 +510,12 @@ func TestReviewerOverrideDiff(t *testing.T) {
 		t.Errorf("edits %+v, handoff %+v", gh.Edits[edits:], h)
 	}
 
-	// An approval takes carol off the request list; the dashboard still lists her.
+	// An approval takes carol off the request list; the dashboard still lists her, and the bot.
 	snap.RequestedUsers = []string{"ethycabot"}
 	snap.Reviews = []github.SnapReview{{User: "carol", State: "APPROVED"}}
 	gh.Snapshots[prRef.Key()] = snap
 	m.tick(context.Background())
-	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"carol"}) {
+	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"ethycabot", "carol"}) {
 		t.Errorf("reviewing = %v", v[0].Reviewing)
 	}
 
@@ -592,5 +592,20 @@ func TestTickWaitsForGitHubToSeeAPush(t *testing.T) {
 	m.tickWait(t)
 	if tasks.n() != 1 {
 		t.Fatalf("no fix run once GitHub caught up: %d", tasks.n())
+	}
+}
+
+// A draft's humans aren't requested yet, but whoever the PR already has is listed.
+func TestDraftListsReviewersOnThePR(t *testing.T) {
+	t.Parallel()
+	m, gh, _, id := opened(t, Request{})
+	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", Author: "me", Draft: true, HeadSHA: "new",
+		RequestedUsers: []string{"ethycabot"}, Reviews: []github.SnapReview{{User: "erin", State: "APPROVED", CommitSHA: "old"}}}
+	m.tick(context.Background())
+	if h := m.must(t, id); h.HumansRequested {
+		t.Fatalf("humans requested on a draft: %+v", h)
+	}
+	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"ethycabot", "erin"}) {
+		t.Errorf("reviewing = %v", v[0].Reviewing)
 	}
 }

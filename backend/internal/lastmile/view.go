@@ -6,11 +6,12 @@ import "time"
 type View struct {
 	Handoff
 	Over      bool     `json:"over"`                 // the handoff is over: merged, closed or cancelled
-	Reviewing []string `json:"reviewing"`            // the PR's humans, requested or approved; the planned or edited list until the tick applies it
+	Reviewing []string `json:"reviewing"`            // the PR's reviewers, requested or approved; plus the planned or edited list until the tick applies it
 	Depth     int      `json:"depth"`                // how far down a stack: 0 for a root or a handoff on its own
 	WaitingOn string   `json:"waiting_on,omitempty"` // the open parent this stacked handoff sits on
 	DirtyHash string   `json:"dirty_hash,omitempty"` // Dirty.Hash, which the dirty panel's actions send back
 	CanMerge  bool     `json:"can_merge"`            // the merge button may be pressed
+	Bot       string   `json:"bot,omitempty"`        // the bot reviewer, which TLM asks for itself: an edit can't remove it
 
 	// The agent run in flight for this handoff: its trigger (Trigger*) and start; "" = none.
 	// A finished run waiting for the next tick to apply it doesn't count.
@@ -25,9 +26,13 @@ func (m *Manager) Views() []View {
 	byID := map[string]View{}
 	kids := map[string][]string{} // parent id -> children ids, oldest first
 	for _, h := range hs {
-		v := View{Handoff: h, Over: Terminal(h.State), Reviewing: h.Reviewers, CanMerge: mergeRefusal(h) == ""}
-		if h.Snapshot != nil && h.HumansRequested && !h.ReviewersPending {
-			v.Reviewing = m.humansOn(*h.Snapshot)
+		v := View{Handoff: h, Over: Terminal(h.State), Reviewing: h.Reviewers, CanMerge: mergeRefusal(h) == "", Bot: m.cfg.LastMile.BotReviewer}
+		switch {
+		case h.Snapshot == nil:
+		case h.HumansRequested && !h.ReviewersPending:
+			v.Reviewing = onPR(*h.Snapshot)
+		default: // the plan or an edit not applied yet, and whoever the PR already has
+			v.Reviewing = union(h.Reviewers, onPR(*h.Snapshot)...)
 		}
 		if h.Dirty != nil {
 			v.DirtyHash = h.Dirty.Hash()

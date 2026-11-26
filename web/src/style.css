@@ -138,7 +138,8 @@ aside .rail .base svg { background: var(--side); }
 .rv.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); font-weight: 600; }
 .rv .x { padding: 0; border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
 .rv .x:hover { color: var(--bad); }
-.picker { position: relative; margin-top: 10px; }
+.card:has(.picker) { overflow: visible; } /* the list hangs out of the card */
+.picker { position: relative; z-index: 10; margin-top: 10px; }
 .picker input { width: 100%; min-height: 34px; font: inherit; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); }
 .picker input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
 .picker ul { position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none;

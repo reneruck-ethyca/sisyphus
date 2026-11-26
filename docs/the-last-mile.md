@@ -331,9 +331,10 @@ the planned set; afterwards TLM applies the difference against the PR's humans (
 whoever added them: someone not on the PR is requested, someone requested and not in the list comes off.
 Editing reviewers on GitHub works too, by the rule above.
 
-The dashboard shows the PR's humans as one row of pills, with no distinction by who added them. Each
-has an × that removes it; an approver of the current head is a green pill with a check and no ×, since
-GitHub can't un-request a review that was given. Reviewers are added from a dropdown of the org's
+The dashboard shows everyone the PR has as a reviewer (requested or approved, the bot included, from the
+first snapshot on, drafts too) as one row of pills, with no distinction by who added them. Each
+has an × that removes it, except the bot (TLM asks for it itself, so an edit never adds or drops it) and
+anyone who already reviewed (GitHub can't un-request a given review); an approver of the current head is a green pill with a check. Reviewers are added from a dropdown of the org's
 members, fetched from GitHub once and cached in the state dir (`org-members.json`; `GET
 /api/org/members?refresh=1` fetches them again).
 
@@ -866,3 +867,7 @@ None right now.
   roster/pending lines are gone. To make "TLM- and human-added are the same" true, a dashboard edit now diffs
   against the PR's humans rather than only TLM's own requests, so it can remove someone a human added on GitHub,
   and the handoff view lists approvers too (GitHub drops them from the requested list once they review).
+- **2026-11-26:** #7770 (a draft) showed no reviewers although GitHub had ethycabot requested and an approval from
+  eastandwestwind: the view listed only the planned humans until TLM requested them, and left bots out. The
+  reviewers box now lists the PR's reviewers, bot included, from the first snapshot, plus any planned or pending
+  edit. Edits leave the bot alone, and the initial request skips whoever already reviewed.

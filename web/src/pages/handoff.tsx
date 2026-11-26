@@ -63,7 +63,10 @@ function ReviewersCard({ v }: { v: HandoffView }) {
   const [err, setErr] = useState("");
   useEffect(() => { (members ??= get<string[]>("/api/org/members")).then((x) => setAll(Array.isArray(x) ? x : []), (e) => { members = undefined; setErr((e as Error).message); }); }, []);
   const on = v.reviewing ?? [];
-  const approved = (u: string) => (v.snapshot?.approvals ?? []).some((a) => a.user === u && !a.stale);
+  const approvals = v.snapshot?.approvals ?? [];
+  const approved = (u: string) => approvals.some((a) => a.user === u && !a.stale);
+  // No ×: the bot is TLM's to ask, and a given review can't be un-requested.
+  const fixed = (u: string) => u === v.bot || approvals.some((a) => a.user === u);
   const save = async (list: string[]) => {
     try {
       await put(`/api/handoffs/${encodeURIComponent(v.id)}/reviewers`, list);
@@ -75,8 +78,8 @@ function ReviewersCard({ v }: { v: HandoffView }) {
   const add = (u: string) => { if (!on.includes(u)) save([...on, u]); };
   return <section><h2>Reviewers</h2>
     <div class="card card-b">
-      <p class="rvs">{on.length ? on.map((u) => approved(u)
-        ? <span key={u} class="rv ok">✓ {u}</span>
+      <p class="rvs">{on.length ? on.map((u) => approved(u) ? <span key={u} class="rv ok">✓ {u}</span>
+        : fixed(u) ? <span key={u} class="rv">{u}</span>
         : <span key={u} class="rv">{u}<button type="button" class="x" aria-label={`Remove ${u}`} onClick={() => save(on.filter((x) => x !== u))}>×</button></span>)
         : <span class="muted">nobody yet</span>}</p>
       <Picker options={all.filter((u) => !on.includes(u) && u !== v.snapshot?.author)} onPick={add} />
