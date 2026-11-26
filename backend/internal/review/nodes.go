@@ -18,7 +18,6 @@ import (
 
 	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/pipeline"
-	"github.com/reneruck/sisyphus/internal/proc"
 	"github.com/reneruck/sisyphus/internal/worktree"
 )
 
@@ -51,13 +50,11 @@ type pipelineOpts struct {
 
 func nodeDir(run Run, node string) string { return filepath.Join(run.Dir, "nodes", node) }
 
-const (
-	nodeBranchPrefix     = "sisyphus-node/"
-	evalNodeBranchPrefix = "sisyphus-eval-node/" // the app's orphan sweep leaves an eval's alone
-)
-
-func nodeBranch(prefix string, run Run, node string) string {
-	return prefix + strconv.Itoa(run.Job.PR.Number) + "-" + run.ID + "-" + node
+// nodeTree is where a node's detached worktree lives: in its node dir, so the
+// orphan sweep can tell whose it is. git names a worktree's records after its
+// dir's base, so that is unique across the parallel adds on one clone.
+func nodeTree(run Run, node string) string {
+	return filepath.Join(nodeDir(run, node), "worktree-"+strconv.Itoa(run.Job.PR.Number)+"-"+run.ID+"-"+node)
 }
 
 // repoDir is the clone a worktree belongs to.
@@ -107,24 +104,24 @@ func (r *Reviewer) runPipeline(ctx context.Context, run Run, p config.Pipeline, 
 
 	repo, ok := r.cfg.Repos[tr.Repo]
 	if !ok {
-		return run, fmt.Errorf("no review.repos entry for %s", tr.Repo)
+		return pr.abandon(ctx, fmt.Errorf("no review.repos entry for %s", tr.Repo))
 	}
 	if err := os.MkdirAll(run.Dir, 0o755); err != nil {
-		return run, retryable{err}
+		return pr.abandon(ctx, retryable{err})
 	}
 	if err := os.WriteFile(filepath.Join(run.Dir, "log"), nil, 0o644); err != nil { // node starts and ends, then the post note
-		return run, retryable{err}
+		return pr.abandon(ctx, retryable{err})
 	}
 	var err error
 	if pr.repoDir, err = repoDir(ctx, tr.Worktree); err != nil {
-		return run, retryable{err}
+		return pr.abandon(ctx, retryable{err})
 	}
 	if pr.related, err = r.checkoutRelated(ctx, run, repo.Related); err != nil {
-		return run, retryable{err}
+		return pr.abandon(ctx, retryable{err})
 	}
 	if r.GitHub != nil {
 		if err := r.writeDiscussion(ctx, tr.PRRef, filepath.Join(run.Dir, "context")); err != nil {
-			return run, retryable{err}
+			return pr.abandon(ctx, retryable{err})
 		}
 	}
 
@@ -190,6 +187,20 @@ func (r *Reviewer) runPipeline(ctx context.Context, run Run, p config.Pipeline, 
 	return run, reviewErr
 }
 
+// abandon ends a run that failed before any node started: no node stays pending.
+func (pr *pipelineRun) abandon(ctx context.Context, err error) (Run, error) {
+	status := NodeSkipped
+	if ctx.Err() != nil {
+		status = Cancelled
+	}
+	for _, n := range pr.base.Nodes {
+		pr.update(n.ID, func(x *NodeRun) { x.Status, x.Error = status, "pipeline setup failed: "+err.Error() })
+	}
+	pr.mu.Lock()
+	defer pr.mu.Unlock()
+	return pr.run, err
+}
+
 // update changes node id in the run and its record.
 func (pr *pipelineRun) update(id string, fn func(*NodeRun)) {
 	pr.mu.Lock()
@@ -249,20 +260,15 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 			return err
 		}
 	}
-	prefix := nodeBranchPrefix
-	if pr.o.Eval {
-		prefix = evalNodeBranchPrefix
-	}
-	branch := nodeBranch(prefix, base, n.ID)
-	defer func() { // also after a failed add, which may have left the branch
-		if err := r.rmTree(bg, pr.repoDir, branch); err != nil {
-			slog.Warn("removing node worktree", "pr", key, "run", base.ID, "branch", branch, "err", err)
-		}
-	}()
-	wt, err := r.addTree(ctx, pr.repoDir, branch, tr.HeadSHA)
-	if err != nil {
+	wt := nodeTree(base, n.ID)
+	if err := worktree.AddDetached(ctx, pr.repoDir, wt, tr.HeadSHA); err != nil {
 		return fmt.Errorf("node worktree: %w", err)
 	}
+	defer func() {
+		if err := worktree.RemoveAt(bg, pr.repoDir, wt); err != nil {
+			slog.Warn("removing node worktree", "pr", key, "run", base.ID, "node", n.ID, "err", err)
+		}
+	}()
 
 	repo := r.cfg.Repos[tr.Repo]
 	if st := repo.Stack; n.Stack && st != nil && !skipsStack(st, tr.Files) {
@@ -391,19 +397,13 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 	return err
 }
 
-// copyOut copies the named files that exist from a container's out dir,
-// refusing symlinks that lead outside it.
+// copyOut copies the named files that exist from a container's out dir (see readOut).
 func copyOut(from, to string, names ...string) error {
-	root, err := os.OpenRoot(from)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
 	if err := os.MkdirAll(to, 0o755); err != nil {
 		return err
 	}
 	for _, name := range names {
-		b, err := root.ReadFile(name)
+		b, err := readOut(from, name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -417,9 +417,16 @@ func copyOut(from, to string, names ...string) error {
 	return nil
 }
 
-// sweepNodeTrees removes node worktrees and branches no running run owns:
-// left by a crash, or by a pipeline run lost in a restart.
+// sweepNodeTrees removes node worktrees of runs not running any more: left by
+// a crash, or by a pipeline run lost in a restart. Only worktrees under this
+// reviewer's runs/ are touched, so a running eval's are left alone.
 func (r *Reviewer) sweepNodeTrees(ctx context.Context) {
+	real := func(p string) string {
+		if q, err := filepath.EvalSymlinks(p); err == nil {
+			return q
+		}
+		return p
+	}
 	r.mu.Lock()
 	trees := map[string]bool{}
 	for key, runs := range r.st.Runs {
@@ -430,6 +437,7 @@ func (r *Reviewer) sweepNodeTrees(ctx context.Context) {
 		}
 	}
 	r.mu.Unlock()
+	runs := real(filepath.Join(r.dir, "runs")) + string(filepath.Separator)
 	repos := map[string]bool{}
 	for wt := range trees {
 		if dir, err := repoDir(ctx, wt); err == nil {
@@ -437,30 +445,40 @@ func (r *Reviewer) sweepNodeTrees(ctx context.Context) {
 		}
 	}
 	for repo := range repos {
-		out, err := proc.Run(ctx, repo, "git", "for-each-ref", "--format=%(refname:short)", "refs/heads/"+nodeBranchPrefix)
+		paths, err := worktree.List(ctx, repo)
 		if err != nil {
-			slog.Warn("listing node branches", "repo", repo, "err", err)
+			slog.Warn("listing worktrees", "repo", repo, "err", err)
 			continue
 		}
-		for _, branch := range strings.Fields(out) {
-			if r.ownsBranch(branch) {
+		for _, p := range paths {
+			p = real(p)
+			nodes := filepath.Dir(filepath.Dir(p))
+			if !strings.HasPrefix(filepath.Base(p), "worktree-") || filepath.Base(nodes) != "nodes" || !strings.HasPrefix(p, runs) {
 				continue
 			}
-			slog.Warn("removing orphaned node worktree", "repo", repo, "branch", branch)
-			if err := r.rmTree(ctx, repo, branch); err != nil {
-				slog.Warn("removing node worktree", "repo", repo, "branch", branch, "err", err)
+			if r.stillRunning(filepath.Base(filepath.Dir(nodes))) {
+				continue
 			}
+			slog.Warn("removing orphaned node worktree", "repo", repo, "worktree", p)
+			if err := worktree.RemoveAt(ctx, repo, p); err != nil {
+				slog.Warn("removing node worktree", "repo", repo, "worktree", p, "err", err)
+			}
+		}
+		if err := worktree.Prune(ctx, repo); err != nil { // a run dir wiped with its worktree in it
+			slog.Warn("pruning worktrees", "repo", repo, "err", err)
 		}
 	}
 }
 
-// ownsBranch says a running run's node may be using branch.
-func (r *Reviewer) ownsBranch(branch string) bool {
+// stillRunning says a run with this ID is running, checked live: a run started
+// since the sweep began may own the worktree. IDs are unique per PR only, so
+// this may keep an orphan, never remove a live one.
+func (r *Reviewer) stillRunning(runID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, runs := range r.st.Runs {
 		for _, run := range runs {
-			if run.Status == Running && strings.HasPrefix(branch, nodeBranch(nodeBranchPrefix, run, "")) {
+			if run.Status == Running && run.ID == runID {
 				return true
 			}
 		}

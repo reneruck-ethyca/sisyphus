@@ -3,8 +3,10 @@ package review
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Findings is what a reviewer node writes to /out/findings.json.
@@ -41,31 +43,61 @@ type SourceRef struct {
 
 func ReadFindings(outDir string) (*Findings, error) {
 	var f *Findings
-	path := filepath.Join(outDir, "findings.json")
-	if err := readJSON(path, &f); err != nil {
+	if err := readJSON(outDir, "findings.json", &f); err != nil {
 		return nil, err
 	}
 	if f == nil {
-		return nil, fmt.Errorf("%s: null", path)
+		return nil, fmt.Errorf("%s: null", filepath.Join(outDir, "findings.json"))
 	}
 	return f, nil
 }
 
 func ReadSynthesis(outDir string) ([]SynthesisEntry, error) {
 	var s []SynthesisEntry
-	if err := readJSON(filepath.Join(outDir, "synthesis.json"), &s); err != nil {
+	if err := readJSON(outDir, "synthesis.json", &s); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func readJSON(path string, v any) error {
-	b, err := os.ReadFile(path)
+func readJSON(dir, name string, v any) error {
+	b, err := readOut(dir, name)
 	if err != nil {
 		return err
 	}
 	if err := json.Unmarshal(b, v); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", filepath.Join(dir, name), err)
 	}
 	return nil
+}
+
+const maxOutFile = 4 << 20 // bytes read from a file an agent wrote to /out
+
+// readOut reads file name a container wrote into dir. os.Root refuses a path
+// that is or passes through a symlink leading outside dir; anything but a
+// regular file (a FIFO would block forever) and files over maxOutFile are refused.
+func readOut(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil {
+		return nil, err
+	} else if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", filepath.Join(dir, name))
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxOutFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxOutFile {
+		return nil, fmt.Errorf("%s: over %d bytes", filepath.Join(dir, name), maxOutFile)
+	}
+	return b, nil
 }

@@ -173,3 +173,38 @@ func Reset(ctx context.Context, dir, sha string, keep ...string) error {
 }
 
 var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
+// AddDetached checks commit out at dir as a detached worktree of repoDir, with
+// plain git: no branch, and no wtp hooks.
+func AddDetached(ctx context.Context, repoDir, dir, commit string) error {
+	_, err := proc.Run(ctx, repoDir, "git", "worktree", "add", "--detach", "--quiet", dir, commit)
+	return err
+}
+
+// RemoveAt force-removes the worktree at dir.
+func RemoveAt(ctx context.Context, repoDir, dir string) error {
+	_, err := proc.Run(ctx, repoDir, "git", "worktree", "remove", "--force", dir)
+	return err
+}
+
+// Prune drops git's records of worktrees whose dir is gone. Not while another
+// worktree of repoDir is being added: it may prune that one's half-made record.
+func Prune(ctx context.Context, repoDir string) error {
+	_, err := proc.Run(ctx, repoDir, "git", "worktree", "prune")
+	return err
+}
+
+// List returns the paths of repoDir's worktrees.
+func List(ctx context.Context, repoDir string) ([]string, error) {
+	out, err := proc.Run(ctx, repoDir, "git", "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}

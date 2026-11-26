@@ -14,8 +14,9 @@ import (
 
 	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/container"
+	"github.com/reneruck/sisyphus/internal/github"
 	"github.com/reneruck/sisyphus/internal/gittest"
-	"github.com/reneruck/sisyphus/internal/proc"
+	"github.com/reneruck/sisyphus/internal/tracker"
 	"github.com/reneruck/sisyphus/internal/worktree"
 )
 
@@ -42,34 +43,22 @@ func panelConfig(t *testing.T) func(*config.Review) {
 	}
 }
 
-// gitTrees stands in for wtp with plain git worktrees.
-func gitTrees(t *testing.T, r *Reviewer) {
-	root := t.TempDir()
-	r.addTree = func(ctx context.Context, repo, branch, sha string) (string, error) {
-		dir := filepath.Join(root, strings.ReplaceAll(branch, "/", "_"))
-		_, err := proc.Run(ctx, repo, "git", "worktree", "add", "-q", "-b", branch, dir, sha)
-		return dir, err
-	}
-	r.rmTree = func(ctx context.Context, repo, branch string) error {
-		if dir, _ := worktree.Find(ctx, repo, branch); dir != "" {
-			if _, err := proc.Run(ctx, repo, "git", "worktree", "remove", "--force", dir); err != nil {
-				return err
-			}
-		}
-		_, err := proc.Run(ctx, repo, "git", "branch", "-D", branch)
-		return err
-	}
-}
-
 func panelFixture(t *testing.T, mutate ...func(*config.Review)) *fixture {
-	f := newFixture(t, append([]func(*config.Review){panelConfig(t)}, mutate...)...)
-	gitTrees(t, f.r)
-	return f
+	return newFixture(t, append([]func(*config.Review){panelConfig(t)}, mutate...)...)
 }
 
-func (f *fixture) nodeBranches(t *testing.T) []string {
-	out := gittest.Git(t, f.tr.Worktree, "for-each-ref", "--format=%(refname:short)", "refs/heads/sisyphus-node/")
-	return strings.Fields(out)
+// nodeTrees lists the clone's node worktrees, and fails on any branch they left.
+func (f *fixture) nodeTrees(t *testing.T) []string {
+	if b := gittest.Git(t, f.tr.Worktree, "for-each-ref", "refs/heads/sisyphus-node/"); b != "" {
+		t.Errorf("node branches: %s", b)
+	}
+	var trees []string
+	for _, l := range strings.Split(gittest.Git(t, f.tr.Worktree, "worktree", "list", "--porcelain"), "\n") {
+		if p, ok := strings.CutPrefix(l, "worktree "); ok && strings.Contains(p, "/nodes/") {
+			trees = append(trees, p)
+		}
+	}
+	return trees
 }
 
 // nodeContainer waits for node id's container and returns it with its spec.
@@ -180,8 +169,8 @@ func TestPanelRunPosts(t *testing.T) {
 	if len(f.containers()) != 0 {
 		t.Errorf("containers left: %+v", f.containers())
 	}
-	if b := f.nodeBranches(t); len(b) != 0 {
-		t.Errorf("node branches left: %q", b)
+	if b := f.nodeTrees(t); len(b) != 0 {
+		t.Errorf("node worktrees left: %q", b)
 	}
 	if u, ok := f.locks.TryLock(refA.Key()); !ok {
 		t.Error("lock not released")
@@ -266,8 +255,8 @@ func TestPanelSuperseded(t *testing.T) {
 	if downs := sh.composed("down"); !slices.Equal(slices.Sorted(slices.Values(downs)), []string{"proj-pr-1-claude-adv", "proj-pr-1-codex-adv"}) {
 		t.Errorf("stacks removed = %q", downs)
 	}
-	if b := f.nodeBranches(t); len(b) != 0 {
-		t.Errorf("node branches left: %q", b)
+	if b := f.nodeTrees(t); len(b) != 0 {
+		t.Errorf("node worktrees left: %q", b)
 	}
 	if reviews, _ := gh.posted(); len(reviews) != 0 {
 		t.Errorf("posted %q", reviews)
@@ -309,15 +298,21 @@ func TestPanelRestartLost(t *testing.T) {
 		panelConfig(t)(c)
 		withStack("", config.StackFromWorktree)(c)
 	})
-	gitTrees(t, f.r)
 	key := refA.Key()
 	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonNew, Pipeline: "panel"}, Pipeline: "panel", Status: Running,
 		Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r1")}}
 	f.r.st.Stacks[key+"/claude-adv"] = &StackRun{Project: "proj-pr-1-claude-adv"}
 	node := f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r1", "sisyphus.pr": key, "sisyphus.node": "claude-adv"}, true, 0, "")
-	if _, err := f.r.addTree(context.Background(), f.tr.Worktree, "sisyphus-node/1-r1-claude-adv", f.tr.HeadSHA); err != nil {
+	if err := worktree.AddDetached(context.Background(), f.tr.Worktree, nodeTree(f.r.st.Runs[key][0], "claude-adv"), f.tr.HeadSHA); err != nil {
 		t.Fatal(err)
 	}
+	// Kept: the PR's own stack, and node stacks of a run that is re-attached.
+	f.r.st.Stacks[key] = &StackRun{Project: "proj-pr-1"}
+	other := "ethyca/a#2"
+	f.r.st.Runs[other] = []Run{{ID: "r2", Job: Job{PR: tracker.Tracked{PRRef: github.PRRef{Repo: "ethyca/a", Number: 2}}, Pipeline: "single"},
+		Pipeline: "single", Status: Running, Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r2")}}
+	f.r.st.Stacks[other+"/claude-adv"] = &StackRun{Project: "proj-pr-2-claude-adv"}
+	live := f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r2", "sisyphus.pr": other}, true, 0, "")
 	f.r.Reattach(context.Background())
 	waitFor(t, "lost and requeued", func() bool {
 		st := f.r.Status()[key]
@@ -327,7 +322,12 @@ func TestPanelRestartLost(t *testing.T) {
 		return !slices.ContainsFunc(f.containers(), func(c container.Info) bool { return c.ID == node })
 	})
 	waitFor(t, "node stack removed", func() bool { return slices.Contains(sh.composed("down"), "proj-pr-1-claude-adv") })
-	waitFor(t, "node worktree removed", func() bool { return len(f.nodeBranches(t)) == 0 })
+	waitFor(t, "node worktree removed", func() bool { return len(f.nodeTrees(t)) == 0 })
+	if downs := sh.composed("down"); slices.Contains(downs, "proj-pr-1") || slices.Contains(downs, "proj-pr-2-claude-adv") {
+		t.Errorf("removed stacks it should keep: %q", downs)
+	}
+	f.succeed(live, "")
+	waitFor(t, "re-attached run to finish", func() bool { return f.r.Status()[other].Runs[0].Status != Running })
 	if u, ok := f.locks.TryLock(key); !ok {
 		t.Error("lost pipeline run holds the worktree lock")
 	} else {
@@ -340,7 +340,6 @@ func TestPanelStacks(t *testing.T) {
 		panelConfig(t)(c)
 		withStack("", config.StackFromWorktree)(c)
 	})
-	gitTrees(t, f.r)
 	sh.fn = func(c shellCall, out io.Writer) error {
 		if c.Script == "up" && len(c.Env) == 1 { // the stack's own pick clashes
 			io.WriteString(out, "port is already allocated\n")
@@ -454,5 +453,33 @@ func TestPanelEval(t *testing.T) {
 	}
 	if len(f.runs()) != 0 {
 		t.Errorf("eval recorded runs: %+v", f.runs())
+	}
+}
+
+// A pipeline that fails before its nodes start leaves none pending.
+func TestPanelSetupFailure(t *testing.T) {
+	f := panelFixture(t)
+	tr := f.tr
+	tr.Worktree = t.TempDir() // not a git worktree
+	run := Run{ID: "r1", Job: Job{PR: tr, Reason: ReasonNew, Pipeline: "panel"}, Dir: filepath.Join(t.TempDir(), "r1")}
+	got, err := f.r.runPipeline(context.Background(), run, f.r.cfg.Pipelines["panel"], pipelineOpts{Eval: true})
+	if err == nil || !errors.As(err, new(retryable)) {
+		t.Fatalf("err = %v", err)
+	}
+	for id, st := range nodeStatus(got) {
+		if st != NodeSkipped {
+			t.Errorf("node %s: %s", id, st)
+		}
+	}
+}
+
+// A one-node pipeline runs the single path, so its jobs and runs say "single".
+func TestOneNodePipelineIsSingle(t *testing.T) {
+	f := newFixture(t, func(c *config.Review) {
+		c.Pipeline = "p"
+		c.Pipelines = map[string]config.Pipeline{"p": {Nodes: []config.PipelineNode{{ID: "r", Prompt: "review", Output: "review"}}}}
+	})
+	if got := f.r.newJob(f.tr, ReasonNew).Pipeline; got != "single" {
+		t.Errorf("pipeline = %q", got)
 	}
 }

@@ -100,14 +100,7 @@ func (r *Reviewer) writeSuggestionsContext(prID, dir string) error {
 // ReadReviewFile reads the out/review.json a run's agent wrote. nil, nil means
 // it wrote none.
 func ReadReviewFile(runDir string) (*ReviewFile, error) {
-	// The container wrote out/: os.Root refuses a review.json that is (or
-	// passes through) a symlink leading outside it, so no host file gets read.
-	root, err := os.OpenRoot(filepath.Join(runDir, "out"))
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	b, err := root.ReadFile("review.json")
+	b, err := readOut(filepath.Join(runDir, "out"), "review.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

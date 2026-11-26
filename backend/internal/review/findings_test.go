@@ -3,7 +3,10 @@ package review
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestReadFindings(t *testing.T) {
@@ -41,5 +44,43 @@ func TestReadSynthesis(t *testing.T) {
 	s, err := ReadSynthesis(dir)
 	if err != nil || len(s) != 1 || s[0].MergedID != "m1" || !s[0].Kept || s[0].Why != "reproduced" || len(s[0].Sources) != 1 || s[0].Sources[0] != (SourceRef{Node: "normal", FindingID: "f1"}) {
 		t.Errorf("ReadSynthesis = %+v, %v", s, err)
+	}
+}
+
+// Container-written files: a symlink out of the dir or a FIFO must fail fast, never be read or block.
+func TestReadOutRefusesSymlinksAndFIFOs(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "secret.json")
+	os.WriteFile(host, []byte(`{"findings": []}`), 0o644)
+	readers := map[string]func(dir string) error{
+		"findings.json":  func(dir string) error { _, err := ReadFindings(dir); return err },
+		"synthesis.json": func(dir string) error { _, err := ReadSynthesis(dir); return err },
+		"review.json":    func(dir string) error { _, err := ReadReviewFile(filepath.Dir(dir)); return err },
+	}
+	for name, read := range readers {
+		for _, kind := range []string{"symlink", "fifo"} {
+			out := filepath.Join(t.TempDir(), "out")
+			os.Mkdir(out, 0o755)
+			if kind == "symlink" {
+				os.Symlink(host, filepath.Join(out, name))
+			} else if err := syscall.Mkfifo(filepath.Join(out, name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- read(out) }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Errorf("%s as %s: read without error", name, kind)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s as %s: read blocked", name, kind)
+			}
+		}
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	os.Mkdir(out, 0o755)
+	os.WriteFile(filepath.Join(out, "findings.json"), []byte(`{"summary": "`+strings.Repeat("x", maxOutFile)+`"}`), 0o644)
+	if _, err := ReadFindings(out); err == nil {
+		t.Error("oversized findings.json read")
 	}
 }

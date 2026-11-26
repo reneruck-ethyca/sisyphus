@@ -183,17 +183,12 @@ type Reviewer struct {
 	subs        map[chan runEvent]struct{}
 	skipped     map[string]bool // repos without review config and missing env files, logged once
 	sh          func(ctx context.Context, dir string, env []string, script string, out io.Writer) error
-	addTree     func(ctx context.Context, repoDir, branch, commit string) (string, error) // a node's worktree; replaced in tests
-	rmTree      func(ctx context.Context, repoDir, branch string) error
 }
 
 func New(cfg config.Review, rt container.Runtime, locks *tracker.Locks, dir string) (*Reviewer, error) {
 	r := &Reviewer{cfg: cfg, rt: rt, locks: locks, dir: dir, st: store{Runs: map[string][]Run{}},
 		active: map[string]context.CancelCauseFunc{}, wide: map[string]int{}, wake: make(chan struct{}, 1),
-		subs: map[chan runEvent]struct{}{}, skipped: map[string]bool{}, sh: shell, host: nopHost{},
-		addTree: worktree.CreateAt, rmTree: func(ctx context.Context, repoDir, branch string) error {
-			return worktree.Remove(ctx, repoDir, branch, true)
-		}}
+		subs: map[chan runEvent]struct{}{}, skipped: map[string]bool{}, sh: shell, host: nopHost{}}
 	if err := jsonfile.Load(r.storePath(), &r.st); err != nil {
 		return nil, err
 	}
@@ -274,15 +269,14 @@ func (r *Reviewer) newJob(tr tracker.Tracked, reason string) Job {
 	return Job{PR: tr, Agent: agent, Reason: reason, Pipeline: r.pipelineFor(tr, reason)}
 }
 
-// pipelineFor names the pipeline a job runs: the repo's for a PR's first review,
-// "single" for re-reviews and design reviews.
+// pipelineFor names the pipeline a job runs: the repo's multi-node one for a
+// PR's first review, else "single" (re-reviews, design reviews, one-node pipelines).
 func (r *Reviewer) pipelineFor(tr tracker.Tracked, reason string) string {
 	first := reason == ReasonNew || reason == ReasonManual && !r.reviewed(tr.Key())
-	if !first || tr.DesignReview {
-		return "single"
+	if name, p := r.cfg.PipelineFor(tr.Repo); first && !tr.DesignReview && len(p.Nodes) > 1 {
+		return name
 	}
-	name, _ := r.cfg.PipelineFor(tr.Repo)
-	return name
+	return "single"
 }
 
 func (r *Reviewer) reviewed(prID string) bool {
@@ -547,7 +541,7 @@ func (r *Reviewer) Reattach(ctx context.Context) {
 					run Run
 				}{key, run}) // its caller is gone too: the next tick asks again
 			default:
-				if _, multi := r.multiNode(run.Job); multi || len(run.Nodes) > 0 {
+				if run.Pipeline != "" && run.Pipeline != "single" {
 					pipelines = append(pipelines, run)
 				} else {
 					left = append(left, run)
@@ -646,10 +640,22 @@ func (r *Reviewer) sweepOrphans(ctx context.Context) {
 		}
 	}
 	_ = r.removeStacks(func(key string) bool { // logged; under r.mu
-		prID, _, node := strings.Cut(key, "/")
-		return node && !r.runningLocked(prID)
+		prID, node := splitStackKey(key)
+		return node != "" && !r.runningLocked(prID)
 	})
 	r.sweepNodeTrees(ctx)
+}
+
+// splitStackKey splits a stack record's key, "owner/repo#n" or "owner/repo#n/<node>".
+func splitStackKey(key string) (prID, node string) {
+	i := strings.LastIndex(key, "#")
+	if i < 0 {
+		return key, ""
+	}
+	if j := strings.Index(key[i+1:], "/"); j >= 0 {
+		return key[:i+1+j], key[i+2+j:]
+	}
+	return key, ""
 }
 
 // runningLocked says a run of prID is running.
