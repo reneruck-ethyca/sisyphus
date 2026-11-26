@@ -99,16 +99,6 @@ export function splitState(text: string): { state: string; reason: string } {
   return i < 0 ? { state: text, reason: "" } : { state: text.slice(0, i), reason: text.slice(i + 2) };
 }
 
-// reviewerChips tells who is asked to review: those TLM requested plain, ones a human added "human",
-// and those a human removed "gone" (TLM won't re-add them).
-export function reviewerChips(v: HandoffView): { login: string; cls: string }[] {
-  const out = (v.reviewing ?? []).map((login) => ({
-    login, cls: !(v.requested ?? []).includes(login) && v.snapshot ? "human" : "",
-  }));
-  for (const login of v.removed ?? []) if (!(v.reviewing ?? []).includes(login)) out.push({ login, cls: "gone" });
-  return out;
-}
-
 // lmCount counts the handoffs in any of the states; none = every open one.
 export const lmCount = (hs: HandoffView[], ...states: string[]) =>
   hs.filter((v) => (states.length ? states.includes(v.state) : !v.over)).length;

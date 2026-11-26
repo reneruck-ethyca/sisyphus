@@ -464,7 +464,7 @@ func TestRemovedNeverReAdded(t *testing.T) {
 	}
 
 	// An edit that keeps bob listed doesn't bring him back; naming him anew does.
-	if _, err := m.SetReviewers(id, []string{"alice", "bob", "erin"}); err != nil {
+	if _, err := m.SetReviewers(id, []string{"alice", "bob", "erin", "dave"}); err != nil {
 		t.Fatal(err)
 	}
 	m.tick(context.Background())
@@ -473,7 +473,7 @@ func TestRemovedNeverReAdded(t *testing.T) {
 	}
 	snap.RequestedUsers = []string{"ethycabot", "dave", "alice", "erin"} // what GitHub shows after the edit
 	gh.Snapshots[prRef.Key()] = snap
-	for _, list := range [][]string{{"alice", "erin"}, {"alice", "erin", "bob"}} { // drop him from the list, then name him anew
+	for _, list := range [][]string{{"alice", "erin", "dave"}, {"alice", "erin", "dave", "bob"}} { // drop him from the list, then name him anew
 		if _, err := m.SetReviewers(id, list); err != nil {
 			t.Fatal(err)
 		}
@@ -499,15 +499,24 @@ func TestReviewerOverrideDiff(t *testing.T) {
 
 	snap.RequestedUsers = []string{"ethycabot", "bob", "dave"}
 	gh.Snapshots[prRef.Key()] = snap
-	if _, err := m.SetReviewers(id, []string{"carol"}); err != nil { // after: the diff is applied
+	if _, err := m.SetReviewers(id, []string{"carol"}); err != nil { // after: the diff is applied, to dave a human added too
 		t.Fatal(err)
 	}
 	edits := len(gh.Edits)
 	m.tick(context.Background())
 	h := m.must(t, id)
-	if len(gh.Edits) != edits+1 || !reflect.DeepEqual(gh.Edits[edits], github.PREdit{AddReviewers: []string{"carol"}, RemoveReviewers: []string{"bob"}}) ||
+	if len(gh.Edits) != edits+1 || !reflect.DeepEqual(gh.Edits[edits], github.PREdit{AddReviewers: []string{"carol"}, RemoveReviewers: []string{"bob", "dave"}}) ||
 		!reflect.DeepEqual(h.Requested, []string{"ethycabot", "carol"}) || h.ReviewersPending {
 		t.Errorf("edits %+v, handoff %+v", gh.Edits[edits:], h)
+	}
+
+	// An approval takes carol off the request list; the dashboard still lists her.
+	snap.RequestedUsers = []string{"ethycabot"}
+	snap.Reviews = []github.SnapReview{{User: "carol", State: "APPROVED"}}
+	gh.Snapshots[prRef.Key()] = snap
+	m.tick(context.Background())
+	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"carol"}) {
+		t.Errorf("reviewing = %v", v[0].Reviewing)
 	}
 
 	if _, err := m.SetReviewers(id, []string{"bad login"}); err == nil || !strings.Contains(err.Error(), "GitHub login") {

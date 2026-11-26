@@ -321,13 +321,21 @@ CI runs; it keeps humans out until the bot's findings are dealt with. After the 
 **GitHub is the source of truth**:
 - TLM records the set it requested.
 - Someone a human removed on GitHub is never re-added.
-- Reviewers a human added are left alone.
+- Reviewers a human added on GitHub are left alone by TLM's own picks, but the dashboard treats them like
+  anyone else (below).
 - After TLM pushes a commit that addresses a reviewer's "changes requested", it re-requests that
   reviewer.
 
 **Overrides.** The dashboard can edit a handoff's reviewers. Before the initial request this replaces
-the planned set; afterwards TLM applies the difference on GitHub. Editing reviewers on GitHub works
-too, by the rule above.
+the planned set; afterwards TLM applies the difference against the PR's humans (requested or approved),
+whoever added them: someone not on the PR is requested, someone requested and not in the list comes off.
+Editing reviewers on GitHub works too, by the rule above.
+
+The dashboard shows the PR's humans as one row of pills, with no distinction by who added them. Each
+has an × that removes it; an approver of the current head is a green pill with a check and no ×, since
+GitHub can't un-request a review that was given. Reviewers are added from a dropdown of the org's
+members, fetched from GitHub once and cached in the state dir (`org-members.json`; `GET
+/api/org/members?refresh=1` fetches them again).
 
 ## 7. Merge heuristics: start in shadow mode
 
@@ -853,3 +861,8 @@ None right now.
   one-off instruction on Resume now reaches the next agent run, and for a conflict lets the agent resolve the
   protected files in it. Considered and dropped: a PR comment (the conflict agent doesn't read them, and the
   notes would sit in front of reviewers), and handing the PR back to the session that handed it off.
+- **2026-11-26:** Reviewers box redone: pills with an × for every reviewer, a green ✓ pill for approvers, and an
+  org-member dropdown (cached once in the state dir) instead of a comma-separated field; the legend and the
+  roster/pending lines are gone. To make "TLM- and human-added are the same" true, a dashboard edit now diffs
+  against the PR's humans rather than only TLM's own requests, so it can remove someone a human added on GitHub,
+  and the handoff view lists approvers too (GitHub drops them from the requested list once they review).

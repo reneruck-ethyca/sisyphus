@@ -27,6 +27,7 @@ import (
 	"github.com/reneruck/sisyphus/internal/container"
 	"github.com/reneruck/sisyphus/internal/github"
 	"github.com/reneruck/sisyphus/internal/gittest"
+	"github.com/reneruck/sisyphus/internal/jsonfile"
 	"github.com/reneruck/sisyphus/internal/lastmile"
 	"github.com/reneruck/sisyphus/internal/review"
 	"github.com/reneruck/sisyphus/internal/testkit"
@@ -1431,5 +1432,18 @@ func TestSuggestionsListWhenGitHubFails(t *testing.T) {
 	fake.threadsFail = true
 	if s := sugGet(t, srv); len(s.Items) != 1 || s.Items[0].Status != review.SugReview {
 		t.Fatalf("got %+v", s.Items)
+	}
+}
+
+func TestMembersCache(t *testing.T) {
+	c := &members{path: filepath.Join(t.TempDir(), "org-members.json")}
+	if got, err := c.get(context.Background(), nil, "ethyca", false); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("no cache, no GitHub: %v %v", got, err)
+	}
+	if err := jsonfile.Save(c.path, []string{"alice", "bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.get(context.Background(), nil, "ethyca", false); err != nil || !slices.Equal(got, []string{"alice", "bob"}) {
+		t.Fatalf("cached: %v %v", got, err)
 	}
 }

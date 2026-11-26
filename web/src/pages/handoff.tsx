@@ -1,11 +1,11 @@
 // One handoff (the right pane of the last mile): its state, the dirty-worktree panel, reviewers, the PR, fix rounds and the timeline.
 import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { HTTPError, post, put, session, type Dirty, type HandoffView } from "../api";
+import { get, HTTPError, post, put, session, type Dirty, type HandoffView } from "../api";
 import { Ago, Chip, Ext } from "../components";
 import { full, handoffIcon, handoffTone, plural, short, splitState, stamp } from "../format";
 import { loadSession, saveSession } from "../live";
-import { Actions, ApprovalNote, Approved, Reviewers, Rounds, useAct } from "./lastmile";
+import { Actions, ApprovalNote, Approved, Rounds, useAct } from "./lastmile";
 
 export function HandoffMain({ v }: { v: HandoffView }) {
   const dirty = v.state === "needs-human" && v.dirty && !v.agent_running ? v.dirty : undefined;
@@ -54,30 +54,39 @@ export function HandoffMain({ v }: { v: HandoffView }) {
     </main>;
 }
 
+// members is the org's logins for the picker: one fetch per page load (the server caches them on disk).
+let members: Promise<string[]> | undefined;
+
 function ReviewersCard({ v }: { v: HandoffView }) {
-  const [logins, setLogins] = useState((v.reviewers ?? []).join(", "));
+  const [all, setAll] = useState<string[]>([]);
+  const [pick, setPick] = useState("");
   const [err, setErr] = useState("");
-  useEffect(() => setLogins((v.reviewers ?? []).join(", ")), [(v.reviewers ?? []).join(",")]);
-  const save = async (e: Event) => {
-    e.preventDefault();
+  useEffect(() => { (members ??= get<string[]>("/api/org/members")).then((x) => setAll(Array.isArray(x) ? x : []), (e) => { members = undefined; setErr((e as Error).message); }); }, []);
+  const on = v.reviewing ?? [];
+  const approved = (u: string) => (v.snapshot?.approvals ?? []).some((a) => a.user === u && !a.stale);
+  const save = async (list: string[]) => {
     try {
-      await put(`/api/handoffs/${encodeURIComponent(v.id)}/reviewers`, logins.split(",").map((s) => s.trim()).filter(Boolean));
+      await put(`/api/handoffs/${encodeURIComponent(v.id)}/reviewers`, list);
       setErr("");
     } catch (x) {
       setErr((x as Error).message);
     }
   };
+  const add = (u: string) => { if (all.includes(u) && !on.includes(u)) { setPick(""); save([...on, u]); } };
+  const free = all.filter((u) => !on.includes(u) && u !== v.snapshot?.author);
   return <section><h2>Reviewers</h2>
     <div class="card card-b">
-      <p class="rvs"><Reviewers v={v} /></p>
-      <p class="legend muted"><span><span class="rv">alice</span> requested by TLM</span><span><span class="rv human">+carol</span> added by a human</span>
-        <span><span class="rv gone">bob</span> removed by a human, never re-added</span></p>
-      <p class="muted">{v.reviewers_set ? "Explicit: the humans you named." : "Round-robin picks from the roster."}{v.reviewers_pending && " An edit waits for the next tick."}</p>
-      <form class="inline" onSubmit={save}>
-        <label class="muted" for="logins">Human reviewers, comma separated</label>
-        <input id="logins" value={logins} autocomplete="off" onInput={(e) => setLogins(e.currentTarget.value)} />
-        <button class="btn small" type="submit">Save</button>
-      </form>
+      <p class="rvs">{on.length ? on.map((u) => approved(u)
+        ? <span key={u} class="rv ok">✓ {u}</span>
+        : <span key={u} class="rv">{u}<button type="button" class="x" aria-label={`Remove ${u}`} onClick={() => save(on.filter((x) => x !== u))}>×</button></span>)
+        : <span class="muted">nobody yet</span>}</p>
+      <input list="org-members" placeholder="Add a reviewer…" value={pick} autocomplete="off"
+        onInput={(e) => { // a datalist pick isn't typing: add it at once
+          setPick(e.currentTarget.value);
+          if (!(e instanceof InputEvent) || e.inputType === "insertReplacementText") add(e.currentTarget.value);
+        }}
+        onKeyDown={(e) => e.key === "Enter" && add(pick)} />
+      <datalist id="org-members">{free.map((u) => <option key={u} value={u} />)}</datalist>
       {err && <p class="err">{err}</p>}
     </div>
   </section>;

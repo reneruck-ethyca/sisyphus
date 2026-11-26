@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HandoffView, Run } from "../src/api";
-import { approval, dur, fuzzy, gh, handoffTone, outcome, reviewerChips, rel, runPath, secs, splitState } from "../src/format";
+import { approval, dur, fuzzy, gh, handoffTone, outcome, rel, runPath, secs, splitState } from "../src/format";
 
 const run = (p: Partial<Run>): Run => ({ id: "r", job: { pr: {} as Run["job"]["pr"], agent: { vendor: "", model: "", effort: "" }, reason: "new" },
   image: "", started: "2026-11-12T10:00:00Z", finished: "2026-11-12T10:01:05Z", status: "succeeded", exit_code: 0, ...p });
@@ -42,11 +42,6 @@ describe("format", () => {
     expect(gh("javascript:alert(1)")).toBe("");
     expect(gh("https://evil.example/x")).toBe("");
     expect(gh(undefined)).toBe("");
-  });
-
-  it("tells who reviews", () => {
-    const v = { reviewing: ["a", "c"], requested: ["a"], removed: ["b", "c"], snapshot: {} } as unknown as HandoffView;
-    expect(reviewerChips(v)).toEqual([{ login: "a", cls: "" }, { login: "c", cls: "human" }, { login: "b", cls: "gone" }]);
   });
 
   it("matches titles fuzzily and splits state events", () => {

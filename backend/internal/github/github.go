@@ -120,6 +120,22 @@ func (a *API) Teams(ctx context.Context, org string) ([]string, error) {
 	return out, nil
 }
 
+// OrgMembers lists the logins of org's members, sorted.
+func (a *API) OrgMembers(ctx context.Context, org string) ([]string, error) {
+	us, err := pages[struct {
+		Login string `json:"login"`
+	}](ctx, a, "orgs/"+url.PathEscape(org)+"/members?per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(us))
+	for i, u := range us {
+		out[i] = u.Login
+	}
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return out, nil
+}
+
 // ponytail: per_page=100, no pagination: a PR with more reviews or comments loses the newest; paginate then.
 func (a *API) PR(ctx context.Context, ref PRRef) (PR, error) {
 	d, err := a.Discussion(ctx, ref)

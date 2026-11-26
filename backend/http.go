@@ -30,6 +30,7 @@ import (
 	"github.com/reneruck/sisyphus/internal/app"
 	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/github"
+	"github.com/reneruck/sisyphus/internal/jsonfile"
 	"github.com/reneruck/sisyphus/internal/lastmile"
 	"github.com/reneruck/sisyphus/internal/review"
 	"github.com/reneruck/sisyphus/internal/tracker"
@@ -55,6 +56,34 @@ type server struct {
 	token      string // every /api call needs it: as a Bearer token, or the session cookie made from it
 	codes      *loginCodes
 	gh         *github.API // nil in tests that don't talk to GitHub
+	org        string
+	members    *members
+}
+
+// members caches the org's logins for the reviewer picker: fetched once, kept in
+// the state dir; ?refresh=1 fetches them again.
+type members struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (c *members) get(ctx context.Context, gh *github.API, org string, refresh bool) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var logins []string
+	if !refresh {
+		if err := jsonfile.Load(c.path, &logins); err != nil || logins != nil {
+			return logins, err
+		}
+	}
+	if gh == nil || org == "" {
+		return []string{}, nil
+	}
+	logins, err := gh.OrgMembers(ctx, org)
+	if err != nil {
+		return nil, err
+	}
+	return logins, jsonfile.Save(c.path, logins)
 }
 
 // loadAPIToken is the API token in the state dir; a var for tests.
@@ -65,7 +94,8 @@ func newServer(cfg config.Config, tr *tracker.Tracker, rev *review.Reviewer, log
 	if err != nil { // no token: every API call is refused, which the dashboard says
 		slog.Error("API token", "err", err)
 	}
-	return server{svc: app.NewService(cfg, tr, rev), tracker: tr, rev: rev, logs: logs, configPath: cfg.Path, token: tok, codes: &loginCodes{}}
+	return server{svc: app.NewService(cfg, tr, rev), tracker: tr, rev: rev, logs: logs, configPath: cfg.Path, token: tok, codes: &loginCodes{},
+		org: cfg.Org, members: &members{path: filepath.Join(filepath.Dir(cfg.StateFile), "org-members.json")}}
 }
 
 // dashboardURL is base with a one-time code the page trades for the session cookie (GET /api/session).
@@ -302,6 +332,14 @@ func newHandler(srv server) http.Handler {
 		h, err := lm.SetReviewers(r.PathValue("id"), logins)
 		writeLastMile(w, r, http.StatusOK, h, err)
 	}))
+	mux.HandleFunc("GET /api/org/members", func(w http.ResponseWriter, r *http.Request) {
+		logins, err := srv.members.get(r.Context(), srv.gh, srv.org, r.URL.Query().Get("refresh") != "")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, logins)
+	})
 	mux.HandleFunc("GET /api/lastmile/shadow", withLastMile(svc, func(w http.ResponseWriter, r *http.Request, lm *lastmile.Manager) {
 		rep, err := lm.ShadowReport(lastmile.ShadowQuery{PR: r.URL.Query().Get("pr"), Handoff: r.URL.Query().Get("handoff")})
 		writeLastMile(w, r, http.StatusOK, rep, err)

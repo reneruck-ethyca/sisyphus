@@ -128,14 +128,13 @@ func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.P
 		h.HumansRequested = true
 		h.ReviewersPending = false
 	case h.HumansRequested && h.ReviewersPending:
-		// The edit's diff against GitHub's current requests. TLM's own earlier picks that
-		// aren't wanted any more come off; whoever a human added is left alone, and
-		// whoever a human removed stays removed unless the edit named them anew.
-		want := h.Reviewers
-		add := without(want, append(slices.Clone(s.Requested), h.Removed...)...)
+		// The edit's diff against the PR: whoever it names and isn't on it is asked, and
+		// whoever is requested and not named comes off, whoever added them.
+		want, on := h.Reviewers, m.humansOn(s)
+		add := without(want, append(on, h.Removed...)...)
 		var drop []string
-		for _, u := range h.Requested {
-			if !strings.EqualFold(u, m.cfg.LastMile.BotReviewer) && !slices.Contains(want, u) && slices.Contains(s.Requested, u) {
+		for _, u := range s.Requested {
+			if slices.Contains(on, u) && !slices.Contains(want, u) {
 				drop = append(drop, u)
 			}
 		}
@@ -223,7 +222,7 @@ func (m *Manager) draftStep(ctx context.Context, h *Handoff, ref github.PRRef, p
 
 // SetReviewers replaces the human reviewers of a handoff. Before they are first
 // requested this changes the plan; afterwards the next tick applies the
-// difference on GitHub. Naming someone who was removed on GitHub asks for them
+// difference to the PR's humans on GitHub, whoever added them. Naming someone who was removed on GitHub asks for them
 // again: it's the user's explicit choice.
 func (m *Manager) SetReviewers(id string, logins []string) (Handoff, error) {
 	var want []string
@@ -258,7 +257,11 @@ func (m *Manager) setReviewers(id string, want []string) (Handoff, error) {
 	}
 	// Someone newly named is asked for afresh: not removed any more, and not an earlier request
 	// that the next tick would find missing and call removed again.
-	newly := without(want, h.Reviewers...)
+	have := h.Reviewers
+	if h.Snapshot != nil {
+		have = union(have, m.humansOn(*h.Snapshot)...)
+	}
+	newly := without(want, have...)
 	h.Removed, h.Requested = without(h.Removed, newly...), without(h.Requested, newly...)
 	h.Reviewers, h.ReviewersSet = want, true
 	h.ReviewersPending = h.HumansRequested

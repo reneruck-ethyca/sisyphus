@@ -133,11 +133,11 @@ aside .rail .base::before { top: 15px; }
 aside .rail .base .node { padding-top: 0; }
 aside .rail .base svg { background: var(--side); }
 .rounds { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
-.rvs { display: flex; flex-wrap: wrap; gap: 4px; max-width: 230px; }
-.rv { font-size: 12px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); white-space: nowrap; color: var(--fg); }
-.rv.human { border-color: var(--live); color: var(--live); }
-.rv.gone { text-decoration: line-through; color: var(--muted); border-style: dashed; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
+.rvs { display: flex; flex-wrap: wrap; gap: 4px; }
+.rv { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--line); white-space: nowrap; color: var(--fg); }
+.rv.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); font-weight: 600; }
+.rv .x { padding: 0; border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer; }
+.rv .x:hover { color: var(--bad); }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; display: flex; flex-direction: column; gap: 2px; }
 .tile b { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }

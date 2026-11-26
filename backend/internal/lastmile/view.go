@@ -6,7 +6,7 @@ import "time"
 type View struct {
 	Handoff
 	Over      bool     `json:"over"`                 // the handoff is over: merged, closed or cancelled
-	Reviewing []string `json:"reviewing"`            // asked to review now; before the PR is read, the planned humans
+	Reviewing []string `json:"reviewing"`            // the PR's humans, requested or approved; the planned or edited list until the tick applies it
 	Depth     int      `json:"depth"`                // how far down a stack: 0 for a root or a handoff on its own
 	WaitingOn string   `json:"waiting_on,omitempty"` // the open parent this stacked handoff sits on
 	DirtyHash string   `json:"dirty_hash,omitempty"` // Dirty.Hash, which the dirty panel's actions send back
@@ -26,8 +26,8 @@ func (m *Manager) Views() []View {
 	kids := map[string][]string{} // parent id -> children ids, oldest first
 	for _, h := range hs {
 		v := View{Handoff: h, Over: Terminal(h.State), Reviewing: h.Reviewers, CanMerge: mergeRefusal(h) == ""}
-		if h.Snapshot != nil {
-			v.Reviewing = h.Snapshot.Requested
+		if h.Snapshot != nil && h.HumansRequested && !h.ReviewersPending {
+			v.Reviewing = m.humansOn(*h.Snapshot)
 		}
 		if h.Dirty != nil {
 			v.DirtyHash = h.Dirty.Hash()

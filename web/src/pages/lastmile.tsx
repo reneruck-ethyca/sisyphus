@@ -2,7 +2,7 @@
 import { useState } from "preact/hooks";
 import { post, put, type HandoffView, type Status } from "../api";
 import { Ago, Chip, Ext, Loading, Page } from "../components";
-import { approval, base, handoffTone, plural, reviewerChips } from "../format";
+import { approval, base, handoffTone, plural } from "../format";
 import { HandoffMain } from "./handoff";
 
 export function LastMile({ status: s, id }: { status?: Status; id?: string }) {
@@ -104,12 +104,6 @@ export function Rounds({ v }: { v: HandoffView }) {
   const rounds = Object.entries(v.fix_rounds ?? {}).sort(([a], [b]) => a.localeCompare(b));
   if (!rounds.length) return <>ci <b>0</b>/{v.max_fix_rounds}</>;
   return <>{rounds.map(([k, n]) => <span key={k}>{k} <b>{n}</b>/{v.max_fix_rounds} </span>)}</>;
-}
-
-export function Reviewers({ v }: { v: HandoffView }) {
-  const chips = reviewerChips(v);
-  if (!chips.length) return <span class="muted">nobody yet</span>;
-  return <>{chips.map((c) => <span key={c.login} class={"rv" + (c.cls ? " " + c.cls : "")}>{c.cls === "human" && "+"}{c.login}</span>)}</>;
 }
 
 // act POSTs a handoff action (or PUTs when given a body); the status stream brings the change.
