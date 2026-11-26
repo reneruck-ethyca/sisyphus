@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/reneruck/sisyphus/internal/pipeline"
 )
 
 // Duration is a time.Duration that reads from JSON strings like "10m".
@@ -253,6 +255,99 @@ type Review struct {
 	Retries        int                   `json:"retries"`            // re-runs of a review that failed before Claude started
 	RetryBackoff   Duration              `json:"retry_backoff"`      // wait before the first retry, doubling after each
 	Repos          map[string]RepoReview `json:"repos"`              // only these repos are reviewed
+	Pipeline       string                `json:"pipeline"`           // default pipeline for reviews; "" = single
+	Pipelines      map[string]Pipeline   `json:"pipelines"`
+	Prices         map[string]Price      `json:"prices"` // by model; Codex cost is computed from tokens
+}
+
+// Price is USD per million tokens.
+type Price struct {
+	InputPerM  float64 `json:"input_per_m"`
+	OutputPerM float64 `json:"output_per_m"`
+}
+
+// PipelineNode is one container run in a pipeline.
+type PipelineNode struct {
+	ID       string   `json:"id"`
+	Agent    *Agent   `json:"agent"`  // nil = review.agent (or the PR's override, single only)
+	Prompt   string   `json:"prompt"` // a built-in name or a file path
+	Output   string   `json:"output"` // "findings" | "review"
+	Needs    []string `json:"needs,omitempty"`
+	MinNeeds int      `json:"min_needs,omitempty"`
+	Stack    bool     `json:"stack,omitempty"`
+	EnvFile  string   `json:"env_file,omitempty"`  // layered last
+	MaxTurns int      `json:"max_turns,omitempty"` // 0 = review.max_turns
+}
+
+type Pipeline struct {
+	Nodes []PipelineNode `json:"nodes"`
+}
+
+var builtinPrompts = []string{"review", "normal", "adversarial", "synthesize"}
+
+// Graph is the pipeline's shape for the executor.
+func (p Pipeline) Graph() []pipeline.Node {
+	g := make([]pipeline.Node, len(p.Nodes))
+	for i, n := range p.Nodes {
+		g[i] = pipeline.Node{ID: n.ID, Needs: n.Needs, MinNeeds: n.MinNeeds}
+	}
+	return g
+}
+
+// PipelineFor is the pipeline reviewing repo; "single" is built in unless configured.
+func (r Review) PipelineFor(repo string) (string, Pipeline) {
+	name := cmp.Or(r.Repos[repo].Pipeline, r.Pipeline, "single")
+	if p, ok := r.Pipelines[name]; ok {
+		return name, p
+	}
+	return name, Pipeline{Nodes: []PipelineNode{{ID: "review", Prompt: "review", Output: "review"}}}
+}
+
+func (p Pipeline) check(maxConcurrent int) error {
+	g := p.Graph()
+	if err := pipeline.Validate(g); err != nil {
+		return err
+	}
+	reviews, needed := "", map[string]bool{}
+	for _, n := range p.Nodes {
+		for _, d := range n.Needs {
+			needed[d] = true
+		}
+	}
+	count := 0
+	for _, n := range p.Nodes {
+		if n.Agent != nil {
+			if err := n.Agent.Check(); err != nil {
+				return fmt.Errorf("node %q: %w", n.ID, err)
+			}
+		}
+		if !slices.Contains(builtinPrompts, n.Prompt) {
+			if _, err := os.Stat(ExpandHome(n.Prompt)); err != nil {
+				return fmt.Errorf("node %q: prompt %q is neither a built-in (%s) nor a readable file", n.ID, n.Prompt, strings.Join(builtinPrompts, ", "))
+			}
+		}
+		if n.MinNeeds < 0 || n.MinNeeds > len(n.Needs) {
+			return fmt.Errorf("node %q: min_needs must be between 0 and its %d needs", n.ID, len(n.Needs))
+		}
+		switch n.Output {
+		case "findings":
+		case "review":
+			count++
+			reviews = n.ID
+		default:
+			return fmt.Errorf("node %q: output must be %q or %q", n.ID, "findings", "review")
+		}
+	}
+	if count != 1 {
+		return fmt.Errorf("needs exactly one node with output %q, has %d", "review", count)
+	}
+	if needed[reviews] {
+		return fmt.Errorf("the %q node (%s) must not be needed by another node", "review", reviews)
+	}
+	if w := pipeline.Width(g); w > maxConcurrent {
+		return fmt.Errorf("runs %d nodes at once but max_concurrent is %d", w, maxConcurrent)
+	}
+	return nil
 }
 
 // RepoReview is how one repo's PRs are reviewed.
@@ -268,6 +363,7 @@ type RepoReview struct {
 	Notes      string            `json:"notes"`             // repo-specific instructions, added to the prompt
 	Related    *Related          `json:"related,omitempty"` // another repo the reviewer reads; nil = none
 	Stack      *Stack            `json:"stack,omitempty"`   // nil = no local services
+	Pipeline   string            `json:"pipeline"`          // "" = review.pipeline
 }
 
 // MountPoints is the workdir-relative Cache dirs: volume mount points in the
@@ -499,6 +595,13 @@ func Load(path string) (Config, error) {
 		}
 		r.Repos[name] = repo
 	}
+	for name, p := range r.Pipelines {
+		nodes := slices.Clone(p.Nodes)
+		for i := range nodes {
+			nodes[i].EnvFile = ExpandHome(nodes[i].EnvFile)
+		}
+		r.Pipelines[name] = Pipeline{Nodes: nodes}
+	}
 	cfg.StateFile = ExpandHome(cfg.StateFile)
 	return cfg, nil
 }
@@ -616,7 +719,18 @@ func (r Review) check() error {
 	if r.MaxTurns < 1 || r.Timeout.Duration <= 0 || r.MaxConcurrent < 1 {
 		return errors.New("needs max_turns >= 1, a positive timeout and max_concurrent >= 1")
 	}
+	if name, _ := r.PipelineFor(""); r.Pipelines[name].Nodes == nil && name != "single" {
+		return fmt.Errorf("pipeline %q is not defined", name)
+	}
+	for name, p := range r.Pipelines {
+		if err := p.check(r.MaxConcurrent); err != nil {
+			return fmt.Errorf("pipelines[%q]: %w", name, err)
+		}
+	}
 	for name, repo := range r.Repos {
+		if repo.Pipeline != "" && repo.Pipeline != "single" && r.Pipelines[repo.Pipeline].Nodes == nil {
+			return fmt.Errorf("repos[%q].pipeline %q is not defined", name, repo.Pipeline)
+		}
 		if repo.Image == "" {
 			return fmt.Errorf("repos[%q] needs an image", name)
 		}

@@ -293,3 +293,83 @@ func TestFidesplusScratchAndMountPoints(t *testing.T) {
 		t.Errorf("MountPoints = %v", got)
 	}
 }
+
+const panelJSON = `{"nodes": [
+  {"id": "claude-normal", "agent": {"vendor":"claude","model":"opus","effort":"medium"}, "prompt": "normal", "output": "findings"},
+  {"id": "claude-adv", "agent": {"vendor":"claude","model":"opus","effort":"high"}, "prompt": "adversarial", "output": "findings", "stack": true},
+  {"id": "codex-normal", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"medium"}, "prompt": "normal", "output": "findings"},
+  {"id": "codex-adv", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"high"}, "prompt": "adversarial", "output": "findings", "stack": true},
+  {"id": "synth", "agent": {"vendor":"claude","model":"opus"}, "prompt": "synthesize", "output": "review",
+   "needs": ["claude-normal","claude-adv","codex-normal","codex-adv"], "min_needs": 1}]}`
+
+func TestPipelineConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	os.WriteFile(filepath.Join(home, "mine.md"), []byte("x"), 0o644)
+	node := func(id, prompt, output, extra string) string {
+		return `{"id":"` + id + `","prompt":"` + prompt + `","output":"` + output + `"` + extra + `}`
+	}
+	rev := node("r", "review", "review", "")
+	for _, tc := range []struct {
+		name, cfg, wantErr string
+	}{
+		{"panel", `{"review":{"max_concurrent":4,"pipeline":"panel","pipelines":{"panel":` + panelJSON + `}}}`, ""},
+		{"file prompt", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "~/mine.md", "review", "") + `]}}}}`, ""},
+		{"repo override", `{"review":{"repos":{"o/r":{"image":"i","pipeline":"p"}},"pipelines":{"p":{"nodes":[` + rev + `]}}}}`, ""},
+		{"unknown default", `{"review":{"pipeline":"nope"}}`, `"nope"`},
+		{"unknown repo", `{"review":{"repos":{"o/r":{"image":"i","pipeline":"nope"}}}}`, `"nope"`},
+		{"two review outputs", `{"review":{"pipelines":{"p":{"nodes":[` + rev + `,` + node("s", "review", "review", "") + `]}}}}`, `"p"`},
+		{"no review output", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "normal", "findings", "") + `]}}}}`, `"p"`},
+		{"review needed", `{"review":{"pipelines":{"p":{"nodes":[` + rev + `,` + node("s", "normal", "findings", `,"needs":["r"]`) + `]}}}}`, `"p"`},
+		{"cycle", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", `,"needs":["b"]`) + `,` + node("b", "normal", "findings", `,"needs":["a"]`) + `,` + rev + `]}}}}`, `"p"`},
+		{"unknown prompt", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "~/missing.md", "review", "") + `]}}}}`, `"p"`},
+		{"bad output", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "report", "") + `]}}}}`, `"p"`},
+		{"too wide", `{"review":{"max_concurrent":2,"pipelines":{"p":` + panelJSON + `}}}`, `"p"`},
+		{"min_needs too big", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":2`) + `]}}}}`, `"p"`},
+		{"min_needs negative", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":-1`) + `]}}}}`, `"p"`},
+		{"bad agent", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "review", `,"agent":{"vendor":"x","model":"m"}`) + `]}}}}`, `"p"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(home, "c.json")
+			os.WriteFile(p, []byte(tc.cfg), 0o644)
+			_, err := Load(p)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %s", err, tc.wantErr)
+			}
+		})
+	}
+
+	cfg, err := Load(filepath.Join(home, "nope.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, p := cfg.Review.PipelineFor("o/r"); name != "single" || len(p.Nodes) != 1 || p.Nodes[0].Output != "review" {
+		t.Errorf("default = %q %+v", name, p)
+	}
+
+	p := filepath.Join(home, "c.json")
+	os.WriteFile(p, []byte(`{"review":{"pipelines":{"p":{"nodes":[`+node("r", "review", "review", `,"env_file":"~/k.env"`)+`]},"single":{"nodes":[`+node("x", "review", "review", "")+`]}},
+		"repos":{"o/r":{"image":"i","pipeline":"p"}},"prices":{"gpt-5.5":{"input_per_m":1.5,"output_per_m":10}}}}`), 0o644)
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name, pl := cfg.Review.PipelineFor("o/r"); name != "p" || pl.Nodes[0].EnvFile != home+"/k.env" {
+		t.Errorf("repo = %q %+v", name, pl)
+	}
+	if name, pl := cfg.Review.PipelineFor("o/other"); name != "single" || pl.Nodes[0].ID != "x" {
+		t.Errorf("override = %q %+v", name, pl)
+	}
+	if cfg.Review.Prices["gpt-5.5"] != (Price{InputPerM: 1.5, OutputPerM: 10}) {
+		t.Errorf("prices = %+v", cfg.Review.Prices)
+	}
+	if g := cfg.Review.Pipelines["p"].Graph(); len(g) != 1 || g[0].ID != "r" {
+		t.Errorf("graph = %+v", g)
+	}
+}
