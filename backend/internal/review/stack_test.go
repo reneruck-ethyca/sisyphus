@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -232,6 +233,52 @@ func TestStackRemovedOnDropAndForget(t *testing.T) {
 	waitFor(t, "removed on drop", func() bool { return len(sh.composed("down")) == 2 })
 	f.r.mu.Lock()
 	defer f.r.mu.Unlock()
+	if len(f.r.st.Stacks) != 0 {
+		t.Fatalf("stacks left = %v", f.r.st.Stacks)
+	}
+}
+
+// Node stacks run under their own id and record, start their port search at
+// different slots, and go with the PR's.
+func TestNodeStacks(t *testing.T) {
+	f, sh := stackFixture(t, withStack("", config.StackFromWorktree))
+	sh.fn = func(c shellCall, out io.Writer) error {
+		if c.Script == "up" && len(c.Env) == 1 { // the stack's own pick clashes
+			io.WriteString(out, "port is already allocated\n")
+			return errors.New("exit status 1")
+		}
+		return nil
+	}
+	run := Run{ID: "r1", Job: Job{PR: f.tr}, Dir: t.TempDir()}
+	for _, node := range []string{"claude-adv", "codex-adv"} {
+		sr, err := f.r.startStack(context.Background(), run, f.r.cfg.Repos["ethyca/a"].Stack, nodeStackID(f.tr, node))
+		if err != nil || sr.Project != "proj-pr-1-"+node {
+			t.Fatalf("%s: %+v, %v", node, sr, err)
+		}
+	}
+	ups := sh.ups()
+	if len(ups) != 4 || ups[0].Env[0] != "WORKTREE_ID=pr-1-claude-adv" || ups[2].Env[0] != "WORKTREE_ID=pr-1-codex-adv" || ups[1].Env[1] == ups[3].Env[1] {
+		t.Fatalf("ups = %+v", ups)
+	}
+	f.r.mu.Lock()
+	keys := slices.Sorted(maps.Keys(f.r.st.Stacks))
+	f.r.mu.Unlock()
+	if want := []string{refA.Key() + "/claude-adv", refA.Key() + "/codex-adv"}; !slices.Equal(keys, want) {
+		t.Fatalf("stacks = %q, want %q", keys, want)
+	}
+	if err := f.r.Forget(context.Background(), refA.Key()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sh.composed("down"); len(got) != 2 {
+		t.Fatalf("removed on forget = %v", got)
+	}
+	if _, err := f.r.startStack(context.Background(), run, f.r.cfg.Repos["ethyca/a"].Stack, nodeStackID(f.tr, "claude-adv")); err != nil {
+		t.Fatal(err)
+	}
+	f.r.dropStack(refA.Key())
+	if got := sh.composed("down"); len(got) != 3 {
+		t.Fatalf("removed on drop = %v", got)
+	}
 	if len(f.r.st.Stacks) != 0 {
 		t.Fatalf("stacks left = %v", f.r.st.Stacks)
 	}

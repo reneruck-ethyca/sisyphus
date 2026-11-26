@@ -26,7 +26,7 @@ func (r *Reviewer) Shell(ctx context.Context, tr tracker.Tracked) (spec containe
 		return spec, stop, err
 	}
 	review := spec.Command[2]
-	agent := agentScript(r.cfg, agentFor(r.cfg, run.Job))
+	agent := agentScript(r.cfg, agentFor(r.cfg, run.Job), false)
 	for name, script := range map[string]string{"setup.sh": strings.TrimSuffix(review, agent), "review.sh": review} {
 		path := filepath.Join(run.Dir, name)
 		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
@@ -70,7 +70,7 @@ func (r *Reviewer) prepare(ctx context.Context, job Job, runID, beforeAgent stri
 	if st := repo.Stack; st != nil && skipsStack(st, tr.Files) {
 		slog.Info("stack skipped: frontend-only change", "pr", tr.Key())
 	} else if st != nil {
-		sr, err := r.startStack(ctx, run, st)
+		sr, err := r.startStack(ctx, run, st, stackID(tr))
 		stop = func() { r.stopStack(sr.Project) }
 		if err != nil {
 			return run, spec, stop, err

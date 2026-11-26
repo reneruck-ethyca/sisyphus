@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,11 +93,24 @@ type specReq struct {
 	WithContext                               bool   // mount Dir/context at /sisyphus/context
 	Gate                                      bool   // after setup, announce setupDone and wait for /out/<gateFile>
 	BeforeAgent                               string // shell between setup (and gate) and the agent
+
+	// Pipeline nodes; zero values build a single run's spec.
+	CacheSuffix string            // "" = the repo's shared cache volumes; "-n<k>" per parallel node slot
+	Inputs      map[string]string // dependency id -> its host out dir, mounted ro at /sisyphus/inputs/<id>
+	InputsMeta  string            // host dir holding missing.json, mounted ro at /sisyphus/inputs/_meta
+	NodeEnvFile string            // after the repo's and review's env files
+	CodexHome   string            // "" = cfg.CodexHome
+	MaxTurns    int               // 0 = cfg.MaxTurns
 }
 
 // buildSpec builds the container spec of q under cfg.
 func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spec, error) {
 	agent := q.Agent
+	cfg.CodexHome = cmp.Or(q.CodexHome, cfg.CodexHome)
+	if q.MaxTurns > 0 {
+		cfg.MaxTurns = q.MaxTurns
+	}
+	apiKey := q.NodeEnvFile != "" // a node's env file is how it gets OPENAI_API_KEY
 	repo, ok := cfg.Repos[q.Repo]
 	if !ok {
 		return container.Spec{}, fmt.Errorf("no review.repos entry for %s", q.Repo)
@@ -112,7 +126,7 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 		}
 	}
 	if agent.Vendor == "codex" {
-		if err := prepareCodexHome(cfg.CodexHome); err != nil {
+		if err := prepareCodexHome(cfg.CodexHome, !apiKey); err != nil {
 			return container.Spec{}, err
 		}
 	}
@@ -145,12 +159,12 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 		if !filepath.IsAbs(c) {
 			target = filepath.Join(workdir, c)
 		}
-		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, c), Target: target})
+		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, c, q.CacheSuffix), Target: target})
 		owned = append(owned, target)
 	}
 	lock := ""
 	if len(repo.Cache) > 0 { // the runs share these volumes: one setup at a time writes them
-		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, setupLockDir), Target: setupLockDir})
+		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, setupLockDir, q.CacheSuffix), Target: setupLockDir})
 		owned = append(owned, setupLockDir)
 		lock = setupLockDir + "/setup"
 	}
@@ -164,6 +178,12 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 	}
 	if q.WithContext {
 		mounts = append(mounts, container.Mount{Source: filepath.Join(q.Dir, "context"), Target: "/sisyphus/context", ReadOnly: true})
+	}
+	for _, id := range slices.Sorted(maps.Keys(q.Inputs)) {
+		mounts = append(mounts, container.Mount{Source: q.Inputs[id], Target: "/sisyphus/inputs/" + id, ReadOnly: true})
+	}
+	if q.InputsMeta != "" {
+		mounts = append(mounts, container.Mount{Source: q.InputsMeta, Target: "/sisyphus/inputs/_meta", ReadOnly: true})
 	}
 	if cfg.PluginsVolume != "" {
 		mounts = append(mounts, container.Mount{Source: cfg.PluginsVolume, Target: claudeDir + "/plugins"})
@@ -189,14 +209,14 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 	}
 	maps.Copy(env, q.Override)
 	var envFiles []string
-	for _, f := range []string{repo.EnvFile, cfg.EnvFile} { // later files win: secrets last
+	for _, f := range []string{repo.EnvFile, cfg.EnvFile, q.NodeEnvFile} { // later files win: secrets last
 		if f != "" {
 			envFiles = append(envFiles, f)
 		}
 	}
 	return container.Spec{
 		Network: q.Network, Name: q.Name, ShmSize: "1g",
-		Image: repo.Image, Command: []string{"bash", "-c", script(cfg, repo, owned, lock, agent, q.Gate, q.BeforeAgent)}, Env: env, EnvFiles: envFiles,
+		Image: repo.Image, Command: []string{"bash", "-c", script(cfg, repo, owned, lock, agent, q.Gate, q.BeforeAgent, apiKey)}, Env: env, EnvFiles: envFiles,
 		Mounts: mounts, Workdir: workdir, Labels: q.Labels,
 	}, nil
 }
@@ -213,17 +233,18 @@ const (
 
 // script is the container's command: own the volumes, run the repo's setup,
 // with gate wait for the host, then the agent headless on the rendered prompt.
-func script(cfg config.Review, repo config.RepoReview, owned []string, lock string, agent config.Agent, gate bool, beforeAgent string) string {
+// apiKey: a Codex agent logs in with $OPENAI_API_KEY, if set, before it runs.
+func script(cfg config.Review, repo config.RepoReview, owned []string, lock string, agent config.Agent, gate bool, beforeAgent string, apiKey bool) string {
 	s := setupScript(cfg, repo, owned, lock)
 	if gate {
 		s += fmt.Sprintf("echo %s\nuntil [ -e /out/%s ]; do sleep 0.2; done\nrm -f /out/%s\n", shellQuote(setupDone), gateFile, gateFile)
 	}
-	return s + beforeAgent + agentScript(cfg, agent)
+	return s + beforeAgent + agentScript(cfg, agent, apiKey)
 }
 
-func agentScript(cfg config.Review, agent config.Agent) string {
+func agentScript(cfg config.Review, agent config.Agent, apiKey bool) string {
 	if agent.Vendor == "codex" {
-		return codexScript(agent)
+		return codexScript(agent, apiKey)
 	}
 	return claudeScript(cfg, agent)
 }
@@ -235,9 +256,12 @@ func agentFor(cfg config.Review, job Job) config.Agent {
 	return job.Agent
 }
 
-func codexScript(agent config.Agent) string {
+func codexScript(agent config.Agent, apiKey bool) string {
 	var sb strings.Builder
 	sb.WriteString("sudo -n chown -R \"$(id -u):$(id -g)\" /sisyphus/codex 2>/dev/null || true\nsudo -n chmod 700 /sisyphus/codex 2>/dev/null || true\n")
+	if apiKey { // codex exec ignores OPENAI_API_KEY in env; the key goes in via stdin, never argv
+		sb.WriteString("[ -z \"${OPENAI_API_KEY:-}\" ] || printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null\n")
+	}
 	sb.WriteString("echo '── sisyphus: codex ──'\n")
 	args := []string{"codex", "exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--model", agent.Model}
 	if agent.Effort != "" {
@@ -253,8 +277,8 @@ func codexScript(agent config.Agent) string {
 
 // prepareCodexHome keeps Codex credentials in a dedicated directory rather
 // than exposing the user's entire ~/.codex to a review container. Existing CLI
-// sign-ins are copied once; Codex maintains its refreshed auth there afterward.
-func prepareCodexHome(home string) error { // config.Load always sets it
+// sign-ins are copied once (if seed); Codex maintains its refreshed auth there afterward.
+func prepareCodexHome(home string, seed bool) error { // config.Load always sets it
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return fmt.Errorf("codex_home: %w", err)
 	}
@@ -273,6 +297,9 @@ func prepareCodexHome(home string) error { // config.Load always sets it
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if !seed {
+		return nil
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
@@ -387,8 +414,9 @@ func setupSteps(setup string) []string {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// volumeName is the per-repo cache volume for a workdir-relative path.
-func volumeName(repo, path string) string {
+// volumeName is the per-repo cache volume for a workdir-relative path; suffix
+// gives a pipeline node slot its own.
+func volumeName(repo, path, suffix string) string {
 	clean := func(s string) string {
 		return strings.Map(func(c rune) rune {
 			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-' {
@@ -397,5 +425,5 @@ func volumeName(repo, path string) string {
 			return '-'
 		}, s)
 	}
-	return "sisyphus-" + clean(repo) + "-" + clean(path)
+	return "sisyphus-" + clean(repo) + "-" + clean(path) + suffix
 }

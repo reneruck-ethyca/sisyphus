@@ -675,6 +675,117 @@ func TestSpecForConfiguredRepo(t *testing.T) {
 	}
 }
 
+// nodeSpec builds a pipeline node's spec for ethyca/a the way the runner will.
+func nodeSpec(t *testing.T, cfg config.Review, q specReq) container.Spec {
+	t.Helper()
+	q.Repo, q.Dir = "ethyca/a", t.TempDir()
+	if q.Worktree == "" {
+		_, q.Worktree = gittest.Setup(t)
+	}
+	if q.Agent.Vendor == "" {
+		q.Agent = cfg.Agent
+	}
+	for _, d := range []string{"out", "claude"} {
+		os.MkdirAll(filepath.Join(q.Dir, d), 0o755)
+	}
+	s, err := buildSpec(context.Background(), cfg, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func mountsByTarget(s container.Spec) map[string]container.Mount {
+	m := map[string]container.Mount{}
+	for _, x := range s.Mounts {
+		m[x.Target] = x
+	}
+	return m
+}
+
+func TestNodeSpecIsolation(t *testing.T) {
+	f := newFixture(t, func(c *config.Review) {
+		c.Repos["ethyca/a"] = config.RepoReview{Image: "img:1", Workdir: "/a", Cache: []string{".venv", "/home/u/.cache/uv"}}
+		c.CodexHome = filepath.Join(t.TempDir(), "codex")
+	})
+	codex := config.Agent{Vendor: "codex", Model: "gpt-5"}
+	a := nodeSpec(t, f.r.cfg, specReq{Agent: codex, CacheSuffix: "-n0", CodexHome: filepath.Join(t.TempDir(), "a-codex")})
+	b := nodeSpec(t, f.r.cfg, specReq{Agent: codex, CacheSuffix: "-n1", CodexHome: filepath.Join(t.TempDir(), "b-codex")})
+	ma, mb := mountsByTarget(a), mountsByTarget(b)
+	for _, target := range []string{"/a/.venv", "/home/u/.cache/uv"} {
+		if ma[target].Source == mb[target].Source || !strings.HasSuffix(ma[target].Source, "-n0") || !strings.HasSuffix(mb[target].Source, "-n1") {
+			t.Errorf("%s: volumes %q and %q", target, ma[target].Source, mb[target].Source)
+		}
+	}
+	if ma["/a"].Source == mb["/a"].Source {
+		t.Errorf("both nodes mount worktree %s", ma["/a"].Source)
+	}
+	if ma["/sisyphus/codex"].Source == mb["/sisyphus/codex"].Source || ma["/sisyphus/codex"].Source == f.r.cfg.CodexHome {
+		t.Errorf("CODEX_HOME sources %q, %q", ma["/sisyphus/codex"].Source, mb["/sisyphus/codex"].Source)
+	}
+	if _, err := os.Stat(f.r.cfg.CodexHome); !os.IsNotExist(err) {
+		t.Errorf("shared codex_home prepared for a node: %v", err)
+	}
+}
+
+func TestNodeSpecInputs(t *testing.T) {
+	f := newFixture(t)
+	x, meta := t.TempDir(), t.TempDir()
+	m := mountsByTarget(nodeSpec(t, f.r.cfg, specReq{Inputs: map[string]string{"claude-adv": x}, InputsMeta: meta}))
+	if got, want := m["/sisyphus/inputs/claude-adv"], (container.Mount{Source: x, Target: "/sisyphus/inputs/claude-adv", ReadOnly: true}); got != want {
+		t.Errorf("input mount = %+v, want %+v", got, want)
+	}
+	if got, want := m["/sisyphus/inputs/_meta"], (container.Mount{Source: meta, Target: "/sisyphus/inputs/_meta", ReadOnly: true}); got != want {
+		t.Errorf("meta mount = %+v, want %+v", got, want)
+	}
+}
+
+func TestNodeEnvFileLast(t *testing.T) {
+	secrets, aEnv, node := filepath.Join(t.TempDir(), "secrets.env"), filepath.Join(t.TempDir(), "a.env"), filepath.Join(t.TempDir(), "node.env")
+	f := newFixture(t, func(c *config.Review) {
+		c.EnvFile = secrets
+		c.Repos["ethyca/a"] = config.RepoReview{Image: "img:1", EnvFile: aEnv}
+	})
+	if s := nodeSpec(t, f.r.cfg, specReq{NodeEnvFile: node}); !slices.Equal(s.EnvFiles, []string{aEnv, secrets, node}) {
+		t.Fatalf("EnvFiles = %q", s.EnvFiles)
+	}
+}
+
+func TestNodeMaxTurns(t *testing.T) {
+	f := newFixture(t)
+	if script := nodeSpec(t, f.r.cfg, specReq{MaxTurns: 20}).Command[2]; !strings.Contains(script, "'--max-turns' '20'") {
+		t.Fatalf("script:\n%s", script)
+	}
+}
+
+// A Codex node on an API key logs in with it, piped from env, and never gets
+// the CLI's ChatGPT sign-in; other Codex runs keep that sign-in.
+func TestNodeCodexAPIKey(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	os.MkdirAll(filepath.Join(userHome, ".codex"), 0o700)
+	os.WriteFile(filepath.Join(userHome, ".codex", "auth.json"), []byte("chatgpt"), 0o600)
+	f := newFixture(t)
+	codex := config.Agent{Vendor: "codex", Model: "gpt-5"}
+	home := filepath.Join(t.TempDir(), "codex")
+	script := nodeSpec(t, f.r.cfg, specReq{Agent: codex, CodexHome: home, NodeEnvFile: filepath.Join(t.TempDir(), "node.env")}).Command[2]
+	login := `[ -z "${OPENAI_API_KEY:-}" ] || printenv OPENAI_API_KEY | codex login --with-api-key`
+	if i := strings.Index(script, login); i < 0 || i > strings.Index(script, "exec 'codex'") {
+		t.Errorf("script lacks the API key login before codex:\n%s", script)
+	}
+	if _, err := os.Stat(filepath.Join(home, "auth.json")); !os.IsNotExist(err) {
+		t.Errorf("node CODEX_HOME seeded with the CLI sign-in: %v", err)
+	}
+	home2 := filepath.Join(t.TempDir(), "codex")
+	script = nodeSpec(t, f.r.cfg, specReq{Agent: codex, CodexHome: home2}).Command[2]
+	if strings.Contains(script, "codex login") {
+		t.Errorf("sign-in run logs in with a key:\n%s", script)
+	}
+	if b, _ := os.ReadFile(filepath.Join(home2, "auth.json")); string(b) != "chatgpt" {
+		t.Errorf("auth.json = %q", b)
+	}
+}
+
 func TestPreviousHeadIsLastSuccessfulReview(t *testing.T) {
 	f := newFixture(t)
 	f.r.st.Runs[refA.Key()] = []Run{
@@ -1044,7 +1155,7 @@ func setupOutput(t *testing.T, setup string, limit time.Duration) (string, error
 		t.Skip("needs GNU timeout")
 	}
 	r := &Reviewer{cfg: config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 1, StepTimeout: config.Duration{Duration: limit}}}
-	script, _, _ := strings.Cut(script(r.cfg, config.RepoReview{Setup: setup}, nil, "", r.cfg.Agent, false, ""), "echo '── sisyphus: claude ──'")
+	script, _, _ := strings.Cut(script(r.cfg, config.RepoReview{Setup: setup}, nil, "", r.cfg.Agent, false, "", false), "echo '── sisyphus: claude ──'")
 	out, err := exec.Command("bash", "-c", script).CombinedOutput()
 	return string(out), err
 }
@@ -1261,7 +1372,7 @@ func TestPrepareCodexHomeRefusesNonRegularAuth(t *testing.T) {
 	if err := os.Symlink(victim, filepath.Join(home, "auth.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareCodexHome(home); err == nil {
+	if err := prepareCodexHome(home, true); err == nil {
 		t.Fatal("want an error for a symlinked auth.json")
 	}
 	if _, err := os.Lstat(victim); !errors.Is(err, os.ErrNotExist) {
@@ -1280,7 +1391,7 @@ func TestPrepareCodexHomeSeedsAuth(t *testing.T) {
 	}
 	home := filepath.Join(t.TempDir(), "codex")
 	for range 2 { // the second call keeps what is there
-		if err := prepareCodexHome(home); err != nil {
+		if err := prepareCodexHome(home, true); err != nil {
 			t.Fatal(err)
 		}
 	}

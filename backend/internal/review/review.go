@@ -352,7 +352,7 @@ func (r *Reviewer) forget(ctx context.Context, prID string, withStacks bool) err
 		err = errors.Join(err, r.rt.Remove(ctx, c.ID))
 	}
 	if withStacks {
-		err = errors.Join(err, r.removeStacks(match))
+		err = errors.Join(err, r.removeStacks(func(id string) bool { return prID == "" || ofPR(id, prID) }))
 	}
 	err = errors.Join(err, os.RemoveAll(filepath.Join(r.dir, "runs", prPath(prID))))
 	r.sugMu.Lock()
@@ -812,7 +812,7 @@ func (r *Reviewer) execute(appCtx, runCtx context.Context, run Run) {
 	if st := r.cfg.Repos[tr.Repo].Stack; st != nil && skipsStack(st, tr.Files) {
 		slog.Info("stack skipped: frontend-only change", "pr", id)
 	} else if st != nil {
-		sr, err := r.startStack(runCtx, run, st)
+		sr, err := r.startStack(runCtx, run, st, stackID(tr))
 		run.Stack = sr // finish stops it, whatever happens from here
 		r.record(id, run.ID, func(x *Run) { x.Stack = sr })
 		if err != nil {
