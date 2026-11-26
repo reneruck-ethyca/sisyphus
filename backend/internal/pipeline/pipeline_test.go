@@ -156,3 +156,35 @@ func TestRunCancel(t *testing.T) {
 		t.Errorf("roots that saw ctx done = %d, want 4", rootsSawDone)
 	}
 }
+
+func TestRunStageByStage(t *testing.T) {
+	// x is slow; b and c need only a, which is fast. Starting b and c as soon as a
+	// is done would run three nodes at once, more than Width's slots.
+	nodes := []Node{{ID: "x"}, {ID: "a"}, {ID: "b", Needs: []string{"a"}}, {ID: "c", Needs: []string{"a"}}}
+	var mu sync.Mutex
+	running, peak := 0, 0
+	bStarted := make(chan struct{})
+	Run(context.Background(), nodes, func(ctx context.Context, n Node, ok, failed []string) error {
+		mu.Lock()
+		running++
+		peak = max(peak, running)
+		mu.Unlock()
+		switch n.ID {
+		case "x":
+			select {
+			case <-bStarted:
+			case <-time.After(200 * time.Millisecond):
+			}
+		case "b":
+			close(bStarted)
+		}
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	})
+	if w := Width(nodes); peak != w {
+		t.Errorf("peak concurrency = %d, want Width %d", peak, w)
+	}
+}

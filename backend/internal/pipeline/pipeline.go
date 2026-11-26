@@ -90,18 +90,18 @@ func Width(nodes []Node) int {
 	return w
 }
 
-// Run calls run for each node once its needs are done, ready nodes in parallel.
+// Run runs the nodes stage by stage (see Stages), a stage's nodes in parallel:
+// a stage starts once every node of the one before has a result, so at most
+// Width nodes run at once, and a node's index in its stage is a free slot.
 // run gets the ids of needs that succeeded and those that didn't. A node whose
 // succeeded needs < MinNeeds is Skipped. ctx cancelled: running nodes see it, no new ones start.
 // A node failure never cancels its siblings. Run assumes the nodes are valid.
 func Run(ctx context.Context, nodes []Node, run func(ctx context.Context, n Node, ok, failed []string) error) []Result {
 	results := make(map[string]Result, len(nodes))
-	started := make(map[string]bool, len(nodes))
 	finished := make(chan Result)
 	running := 0
 
 	start := func(n Node) {
-		started[n.ID] = true
 		var ok, failed []string
 		for _, need := range n.Needs {
 			if results[need].Err == nil && !results[need].Skipped {
@@ -122,17 +122,17 @@ func Run(ctx context.Context, nodes []Node, run func(ctx context.Context, n Node
 		go func() { finished <- Result{ID: n.ID, Err: run(ctx, n, ok, failed)} }()
 	}
 
+	byID := make(map[string]Node, len(nodes))
+	for _, n := range nodes {
+		byID[n.ID] = n
+	}
+	stages, _ := levels(nodes)
 	for {
-		progressed := true
-		for progressed && ctx.Err() == nil {
-			progressed = false
-			for _, n := range nodes {
-				if started[n.ID] || !allDone(n, results) {
-					continue
-				}
-				start(n)
-				progressed = true
+		for len(stages) > 0 && ctx.Err() == nil && running == 0 {
+			for _, id := range stages[0] {
+				start(byID[id])
 			}
+			stages = stages[1:]
 		}
 		if running == 0 {
 			break
@@ -151,13 +151,4 @@ func Run(ctx context.Context, nodes []Node, run func(ctx context.Context, n Node
 		out = append(out, r)
 	}
 	return out
-}
-
-func allDone(n Node, results map[string]Result) bool {
-	for _, need := range n.Needs {
-		if _, ok := results[need]; !ok {
-			return false
-		}
-	}
-	return true
 }
