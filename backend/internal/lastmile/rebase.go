@@ -514,7 +514,7 @@ func (m *Manager) resolveStop(ctx context.Context, h Handoff, r restackSpec, rb,
 		return fmt.Sprintf("still conflicting after %d rounds", h.FixRounds[TriggerConflict]+fx.rounds)
 	}
 	for _, f := range files {
-		if m.protected(f) {
+		if m.protected(f) && h.Instructions == "" { // instructions from a person cover the files in conflict
 			return "a protected path is in conflict"
 		}
 	}
@@ -545,7 +545,7 @@ func (m *Manager) resolveStop(ctx context.Context, h Handoff, r restackSpec, rb,
 			if why := decode("conflict agent", raw, &out); why != "" {
 				return why
 			}
-			if why := m.checkResolution(ctx, dir, files, h.Untracked, m.scratch(h.Repo), out, before); why != "" {
+			if why := m.checkResolution(ctx, dir, files, h.Untracked, m.scratch(h.Repo), h.Instructions != "", out, before); why != "" {
 				return why
 			}
 			add := append([]string{"--literal-pathspecs", "add", "--"}, files...)
@@ -566,7 +566,7 @@ var markers = regexp.MustCompile(`(?m)^(<<<<<<<|>>>>>>>|=======\r?$)`)
 // checkResolution holds the agent's edits to the write path's rules (design §5): it
 // edited only the files in conflict, none is protected, nested or a link, and no
 // conflict marker is left. A non-empty result is why the resolution is refused.
-func (m *Manager) checkResolution(ctx context.Context, dir string, files, untracked, scratch []string, res AgentResult, before map[string]stamp) string {
+func (m *Manager) checkResolution(ctx context.Context, dir string, files, untracked, scratch []string, unlocked bool, res AgentResult, before map[string]stamp) string {
 	ignored, err := ignoredChanges(ctx, dir, before, scratch)
 	if err != nil {
 		return "listing ignored files: " + err.Error()
@@ -592,7 +592,7 @@ func (m *Manager) checkResolution(ctx context.Context, dir string, files, untrac
 		}
 	}
 	for _, f := range files {
-		if why := m.pathProblem(f); why != "" {
+		if why := m.pathProblem(f); why != "" && !(unlocked && m.protected(f) && why == "agent changed a protected path: "+f) {
 			return why
 		}
 		fi, err := os.Lstat(filepath.Join(dir, f))

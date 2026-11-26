@@ -496,7 +496,7 @@ func TestQueueResumeResetsCap(t *testing.T) {
 	p.QueueRemovals = []github.QueueRemoval{first, {At: first.At.Add(time.Second), Reason: "merge conflict"}} // while it waited for a human
 	gh.Snapshots[prRef.Key()] = p
 	m.tick(context.Background())
-	if _, err := m.Resume(context.Background(), id); err != nil {
+	if _, err := m.Resume(context.Background(), id, ""); err != nil {
 		t.Fatal(err)
 	}
 	if h := m.must(t, id); h.QueueKicks != 0 || !h.QueueSeen.Equal(first.At.Add(time.Second)) {

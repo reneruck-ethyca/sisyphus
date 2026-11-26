@@ -1,6 +1,7 @@
 package lastmile
 
 import (
+	"strings"
 	"context"
 	"log/slog"
 	"slices"
@@ -35,7 +36,10 @@ func (m *Manager) update(id string, fn func(h *Handoff) error) (Handoff, error) 
 // Resume takes a handoff back from needs-human: the label goes, the round
 // counter of the trigger that escalated starts again, and the next tick reads
 // the PR afresh from pr-open.
-func (m *Manager) Resume(ctx context.Context, id string) (Handoff, error) {
+// Resume hands a needs-human handoff back to TLM. instructions, when not blank, go to
+// the next run that calls an agent, and let a conflict agent resolve protected files.
+func (m *Manager) Resume(ctx context.Context, id, instructions string) (Handoff, error) {
+	instructions = strings.TrimSpace(instructions)
 	h, err := m.update(id, func(h *Handoff) error {
 		if h.State != StateNeedsHuman {
 			return invalid("handoff %s is %s, not needs-human", id, h.State)
@@ -44,6 +48,9 @@ func (m *Manager) Resume(ctx context.Context, id string) (Handoff, error) {
 			return invalid("an agent is running on %s: wait for it to finish", id)
 		}
 		m.unescalate(h)
+		if h.Instructions = instructions; instructions != "" {
+			logEvent(h, m.now(), "resumed", "resumed with instructions: "+instructions)
+		}
 		return nil
 	})
 	if err != nil {

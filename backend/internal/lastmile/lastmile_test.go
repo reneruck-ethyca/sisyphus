@@ -245,7 +245,7 @@ func TestActionsNotifyOnceWithoutTheLock(t *testing.T) {
 	}
 	expect("a failed edit", 2)
 	m.set(t, h.ID, func(h *Handoff) { h.State = StateNeedsHuman })
-	if _, err := m.Resume(context.Background(), h.ID); err != nil {
+	if _, err := m.Resume(context.Background(), h.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	expect("resume", 3)

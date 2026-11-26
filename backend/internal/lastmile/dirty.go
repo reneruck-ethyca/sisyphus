@@ -271,7 +271,7 @@ func (m *Manager) DirtyCommit(ctx context.Context, id, hash string, paths []stri
 	if err != nil {
 		return Handoff{}, err
 	}
-	return m.Resume(ctx, id)
+	return m.Resume(ctx, id, "")
 }
 
 // defaultDirtyTask is what the agent is asked when the human doesn't say.

@@ -293,7 +293,7 @@ func TestReviewRoundCapAndResume(t *testing.T) {
 	if h.State != StateNeedsHuman || !strings.Contains(h.Reason, "after 5 rounds") || tasks.n() != 0 || h.Cursor.Threads["T1"] != 0 {
 		t.Fatalf("handoff %+v", h)
 	}
-	got, err := m.Resume(context.Background(), id)
+	got, err := m.Resume(context.Background(), id, "")
 	if err != nil || got.FixRounds["review"] != 0 || got.FixRounds["ci"] != 1 {
 		t.Fatalf("resume = %+v, %v", got, err)
 	}

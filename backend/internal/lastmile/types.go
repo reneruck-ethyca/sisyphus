@@ -129,6 +129,7 @@ type Handoff struct {
 	FixRounds       map[string]int `json:"fix_rounds,omitempty"`     // agent rounds used so far, by trigger (Trigger*)
 	AgentCommits    int            `json:"agent_commits,omitempty"`  // "commit" events ever logged: Events keeps only the last maxEvents
 	EscalatedBy     string         `json:"escalated_by,omitempty"`   // the trigger of the last needs-human, for Resume
+	Instructions    string         `json:"instructions,omitempty"`   // what the person who resumed it told the next agent run; cleared after it
 	FixedFailures   []string       `json:"fixed_failures,omitempty"` // fingerprints a fix round was spent on
 	FlakeHead       string         `json:"flake_head,omitempty"`     // the head SHA FlakeReruns counts for
 	FlakeReruns     int            `json:"flake_reruns,omitempty"`   // flake reruns on FlakeHead

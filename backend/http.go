@@ -349,7 +349,14 @@ func newHandler(srv server) http.Handler {
 			var h lastmile.Handoff
 			var err error
 			if verb == "resume" {
-				h, err = lm.Resume(context.WithoutCancel(r.Context()), r.PathValue("id"))
+				var body struct {
+					Instructions string `json:"instructions"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) { // no body: a plain resume
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				h, err = lm.Resume(context.WithoutCancel(r.Context()), r.PathValue("id"), body.Instructions)
 			} else {
 				h, err = lm.Cancel(context.WithoutCancel(r.Context()), r.PathValue("id"))
 			}

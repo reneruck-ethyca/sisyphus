@@ -675,3 +675,30 @@ func TestFollowsBaseRetargetedOnGitHub(t *testing.T) {
 		t.Errorf("base = %q, want GitHub's main", got)
 	}
 }
+
+func TestResumeWithInstructionsUnlocksTheProtectedConflictOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tasks := &fakeTasks{result: okFix, edit: resolver("go.sum")}
+	m, _, id, _ := conflictFixture(t, tasks, "go.sum", false)
+	m.tickWait(t)
+	m.tick(ctx)
+	if h := m.must(t, id); h.State != StateNeedsHuman || tasks.n() != 0 {
+		t.Fatalf("setup: %s %q", h.State, h.Reason)
+	}
+	if h, err := m.Resume(ctx, id, "  take both sides  \n"); err != nil || h.Instructions != "take both sides" {
+		t.Fatalf("resume = %q, %v", h.Instructions, err)
+	}
+	m.tickWait(t)
+	m.tick(ctx)
+	h := m.must(t, id)
+	if h.State == StateNeedsHuman || tasks.n() != 1 {
+		t.Fatalf("handoff = %s %q, calls %d", h.State, h.Reason, tasks.n())
+	}
+	if p := tasks.calls[0].Prompt; !strings.Contains(p, "## Instructions from the PR owner\n\ntake both sides\n\n## Rules") {
+		t.Errorf("prompt lacks the instructions:\n%s", p)
+	}
+	if h.Instructions != "" || !slices.ContainsFunc(h.Events, func(e Event) bool { return strings.Contains(e.Text, "take both sides") }) {
+		t.Errorf("instructions = %q, events %+v", h.Instructions, h.Events)
+	}
+}

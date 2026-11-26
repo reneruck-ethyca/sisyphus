@@ -95,7 +95,8 @@ type outcome struct {
 // found for the next tick to apply.
 type agentRun struct {
 	cancel  context.CancelFunc
-	trigger string // Trigger*
+	trigger    string // Trigger*
+	instructed bool   // an agent got the handoff's instructions: they are used up
 	started time.Time
 	done    bool
 	outcome
@@ -108,12 +109,21 @@ type runs struct {
 	m  map[string]*agentRun
 }
 
+// instructed marks id's run as one an agent got the instructions in.
+func (r *runs) instructed(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if a := r.m[id]; a != nil {
+		a.instructed = true
+	}
+}
+
 // get returns a copy of the run: its outcome is written by its goroutine.
 func (r *runs) get(id string) (agentRun, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if a := r.m[id]; a != nil {
-		return agentRun{done: a.done, trigger: a.trigger, started: a.started, outcome: a.outcome}, true
+		return agentRun{done: a.done, trigger: a.trigger, started: a.started, outcome: a.outcome, instructed: a.instructed}, true
 	}
 	return agentRun{}, false
 }
@@ -196,6 +206,9 @@ func (m *Manager) markRun(id string, r *RunMark) {
 // agentFinished applies the outcome of a, a run that ended since the last tick.
 func (m *Manager) agentFinished(ctx context.Context, h *Handoff, a agentRun) {
 	h.Run = nil
+	if a.instructed {
+		h.Instructions = ""
+	}
 	a.fx.apply(h)
 	if a.trigger == TriggerDirty {
 		m.dirtyAgentFinished(ctx, h, a.reason)
@@ -349,6 +362,10 @@ func (m *Manager) runAgent(ctx context.Context, h Handoff, j agentJob, apply fun
 	prompt, files, err := j.build(diff, truncated)
 	if err != nil {
 		return j.kind + " prompt: " + err.Error()
+	}
+	if h.Instructions != "" {
+		prompt = strings.Replace(prompt, "## Rules", "## Instructions from the PR owner\n\n"+h.Instructions+"\n\n## Rules", 1)
+		m.running.instructed(h.ID)
 	}
 	before, err := ignoredFiles(ctx, h.Worktree, h.Untracked...)
 	if err != nil {
