@@ -3,7 +3,7 @@ import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { get, HTTPError, post, put, session, type Dirty, type HandoffView } from "../api";
 import { Ago, Chip, Ext } from "../components";
-import { full, handoffIcon, handoffTone, plural, short, splitState, stamp } from "../format";
+import { full, fuzzy, handoffIcon, handoffTone, plural, short, splitState, stamp } from "../format";
 import { loadSession, saveSession } from "../live";
 import { Actions, ApprovalNote, Approved, Rounds, useAct } from "./lastmile";
 
@@ -72,24 +72,41 @@ function ReviewersCard({ v }: { v: HandoffView }) {
       setErr((x as Error).message);
     }
   };
-  const add = (u: string) => { if (all.includes(u) && !on.includes(u)) { setPick(""); save([...on, u]); } };
-  const free = all.filter((u) => !on.includes(u) && u !== v.snapshot?.author);
+  const add = (u: string) => { if (!on.includes(u)) save([...on, u]); };
   return <section><h2>Reviewers</h2>
     <div class="card card-b">
       <p class="rvs">{on.length ? on.map((u) => approved(u)
         ? <span key={u} class="rv ok">✓ {u}</span>
         : <span key={u} class="rv">{u}<button type="button" class="x" aria-label={`Remove ${u}`} onClick={() => save(on.filter((x) => x !== u))}>×</button></span>)
         : <span class="muted">nobody yet</span>}</p>
-      <input list="org-members" placeholder="Add a reviewer…" value={pick} autocomplete="off"
-        onInput={(e) => { // a datalist pick isn't typing: add it at once
-          setPick(e.currentTarget.value);
-          if (!(e instanceof InputEvent) || e.inputType === "insertReplacementText") add(e.currentTarget.value);
-        }}
-        onKeyDown={(e) => e.key === "Enter" && add(pick)} />
-      <datalist id="org-members">{free.map((u) => <option key={u} value={u} />)}</datalist>
+      <Picker options={all.filter((u) => !on.includes(u) && u !== v.snapshot?.author)} onPick={add} />
       {err && <p class="err">{err}</p>}
     </div>
   </section>;
+}
+
+// Picker is a type-to-filter list: fuzzy matches, prefix hits first; arrows and Enter pick, Escape closes.
+function Picker({ options, onPick }: { options: string[]; onPick: (u: string) => void }) {
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState(false);
+  const [at, setAt] = useState(0);
+  const rank = (u: string) => (u.toLowerCase().startsWith(q.toLowerCase()) ? 0 : u.toLowerCase().includes(q.toLowerCase()) ? 1 : 2);
+  const hits = options.filter((u) => fuzzy(q, u)).sort((a, b) => rank(a) - rank(b)).slice(0, 8); // ponytail: top 8, scroll if orgs get big
+  const pick = (u?: string) => { if (u) { onPick(u); setQ(""); setAt(0); } };
+  const key = (e: KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); setOpen(true); setAt((i) => (i + (e.key === "ArrowDown" ? 1 : hits.length - 1)) % Math.max(hits.length, 1)); }
+    else if (e.key === "Enter") { e.preventDefault(); pick(hits[at]); }
+    else if (e.key === "Escape") setOpen(false);
+  };
+  return <div class="picker">
+    <input role="combobox" aria-expanded={open && hits.length > 0} aria-controls="picker-list" aria-activedescendant={open && hits[at] ? `pk-${hits[at]}` : undefined}
+      placeholder="Add a reviewer…" value={q} autocomplete="off" spellcheck={false}
+      onInput={(e) => { setQ(e.currentTarget.value); setAt(0); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key} />
+    {open && hits.length > 0 && <ul id="picker-list" role="listbox">{hits.map((u, i) =>
+      <li key={u} id={`pk-${u}`} role="option" aria-selected={i === at} class={i === at ? "on" : ""}
+        onMouseDown={(e) => { e.preventDefault(); pick(u); }} onMouseEnter={() => setAt(i)}>{u}</li>)}</ul>}
+    {open && q && !hits.length && <ul role="listbox"><li class="muted none">No member matches “{q}”</li></ul>}
+  </div>;
 }
 
 const mark = (c: string) => c === "FAILURE" ? <span class="n">✗</span> : c === "SUCCESS" ? <span class="y">✓</span> : <>…</>;
