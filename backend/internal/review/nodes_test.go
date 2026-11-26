@@ -417,7 +417,9 @@ func TestPanelCacheSlots(t *testing.T) {
 // The eval runs a pipeline without the app: no records, no GitHub token, and
 // containers the app's orphan sweep leaves alone.
 func TestPanelEval(t *testing.T) {
-	f := panelFixture(t)
+	f := panelFixture(t, withStack("", config.StackFromWorktree))
+	sh := &fakeShell{}
+	f.r.sh = sh.run
 	run := Run{ID: "eval-1", Job: Job{PR: f.tr, Reason: ReasonNew, Base: "abc", Pipeline: "panel"}, Dir: filepath.Join(t.TempDir(), "eval-1")}
 	type result struct {
 		run Run
@@ -453,6 +455,72 @@ func TestPanelEval(t *testing.T) {
 	}
 	if len(f.runs()) != 0 {
 		t.Errorf("eval recorded runs: %+v", f.runs())
+	}
+	// Not the app's node stacks: a live review of the PR may be using those.
+	if downs := sh.composed("down"); !slices.Equal(slices.Sorted(slices.Values(downs)), []string{"proj-ev-1-claude-adv", "proj-ev-1-codex-adv"}) {
+		t.Errorf("stacks = %q", downs)
+	}
+}
+
+// A resynth re-runs only the review node, on the stored reviewers' outputs
+// less the dropped ones, which it is told are missing.
+func TestEvalSynth(t *testing.T) {
+	f := panelFixture(t)
+	stored := Run{ID: "eval-1", Job: Job{PR: f.tr, Reason: ReasonNew, Base: "abc", Pipeline: "panel"}, Dir: t.TempDir(), Pipeline: "panel"}
+	for _, id := range append(slices.Clone(reviewers), "synth") {
+		status := Succeeded
+		if id == "codex-normal" {
+			status = Failed
+		}
+		stored.Nodes = append(stored.Nodes, NodeRun{ID: id, Status: status, CostUSD: 1})
+		os.MkdirAll(filepath.Join(stored.Dir, "nodes", id, "out"), 0o755)
+	}
+	os.MkdirAll(filepath.Join(stored.Dir, "context"), 0o755)
+	os.WriteFile(filepath.Join(stored.Dir, "context", "pr.json"), []byte("{}"), 0o644)
+	dir := filepath.Join(stored.Dir, "resynth-codex-adv")
+	type result struct {
+		run Run
+		err error
+	}
+	done := make(chan result)
+	go func() {
+		run, err := f.r.EvalSynth(context.Background(), stored, f.r.cfg.Pipelines["panel"], dir, []string{"codex-adv"})
+		done <- result{run, err}
+	}()
+	_, s := f.nodeContainer(t, "synth")
+	for _, id := range []string{"claude-normal", "claude-adv"} {
+		if got := mountSource(s, "/sisyphus/inputs/"+id); got != filepath.Join(stored.Dir, "nodes", id, "out") {
+			t.Errorf("input %s = %q", id, got)
+		}
+	}
+	for _, id := range []string{"codex-normal", "codex-adv"} {
+		if got := mountSource(s, "/sisyphus/inputs/"+id); got != "" {
+			t.Errorf("input %s mounted from %q", id, got)
+		}
+	}
+	missing, _ := os.ReadFile(filepath.Join(mountSource(s, "/sisyphus/inputs/_meta"), "missing.json"))
+	if string(missing) != `["codex-normal","codex-adv"]` {
+		t.Errorf("missing.json = %s", missing)
+	}
+	if mountSource(s, "/sisyphus/context") == "" || s.Labels["sisyphus.eval"] != refA.Key() {
+		t.Errorf("mounts %+v, labels %v", s.Mounts, s.Labels)
+	}
+	f.finishNode(t, "synth", "review.json", panelPost)
+	got := <-done
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "out", "review.json")); string(b) != panelPost {
+		t.Errorf("review.json = %q", b)
+	}
+	if len(f.rt.Started()) != 1 || len(got.run.Nodes) != 4 || got.run.Claude == nil || got.run.Claude.CostUSD != 3.25 {
+		t.Errorf("run = %+v (claude %+v)", got.run, got.run.Claude) // the kept reviewers' cost (a failed one's too) plus the new synth's
+	}
+	if _, err := f.r.EvalSynth(context.Background(), stored, f.r.cfg.Pipelines["panel"], dir, []string{"synth"}); err == nil {
+		t.Error("dropping the review node")
+	}
+	if _, err := f.r.EvalSynth(context.Background(), stored, f.r.cfg.Pipelines["panel"], dir, []string{"nope"}); err == nil {
+		t.Error("dropping an unknown node")
 	}
 }
 

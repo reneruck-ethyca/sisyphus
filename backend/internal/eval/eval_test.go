@@ -1,12 +1,21 @@
 package eval
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/reneruck/sisyphus/internal/config"
+	"github.com/reneruck/sisyphus/internal/container"
+	"github.com/reneruck/sisyphus/internal/github"
+	"github.com/reneruck/sisyphus/internal/gittest"
+	"github.com/reneruck/sisyphus/internal/review"
+	"github.com/reneruck/sisyphus/internal/tracker"
 )
 
 func TestFilterDiscussion(t *testing.T) {
@@ -70,5 +79,160 @@ func TestReadLog(t *testing.T) {
 	os.WriteFile(f, []byte(`{"type":"turn.completed","usage":{"input_tokens":1}}`+"\n"), 0o644)
 	if ended, _, _, _, _ := readLog(f, nil); ended != "success" {
 		t.Errorf("codex run ended = %q, want success", ended)
+	}
+}
+
+// writeRun makes a judged run dir under out: eval.json for case c, the
+// end-to-end verdict (gold "a" found or not), and files (path -> body).
+func writeRun(t *testing.T, dir string, found bool, files map[string]string) {
+	t.Helper()
+	c := Case{File: "/gone/c1.json", Verdict: "COMMENT", Findings: []Finding{{ID: "a", Weight: "must"}}}
+	meta, _ := json.Marshal(runMeta{Case: c.File, Gold: c, Leaks: []string{"abcdef0123456789aaaa"}})
+	all := map[string]string{"eval.json": string(meta), "judge.json": verdict(found)}
+	for k, v := range files {
+		all[k] = v
+	}
+	for name, body := range all {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func verdict(found bool) string {
+	match := "missed"
+	if found {
+		match = "found"
+	}
+	return `{"gold":[{"id":"a","match":"` + match + `","quote":""}],"produced":[{"summary":"x","label":"false_positive","gold_id":""}]}`
+}
+
+func TestScorePerNode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "eval-x-r1")
+	writeRun(t, dir, true, map[string]string{
+		"nodes/claude-adv/judge.json": verdict(false),
+		"run.json":                    `{"nodes":[{"id":"claude-adv","cost_usd":1.5},{"id":"synth","cost_usd":0.5}]}`,
+	})
+	ss, err := scoreRun(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ss) != 2 || ss[0].Node != "" || ss[0].Recall != 1 || ss[0].Cost != 2 {
+		t.Fatalf("scores = %+v", ss)
+	}
+	if n := ss[1]; n.Node != "claude-adv" || n.Recall != 0 || n.FalsePos != 1 || n.Cost != 1.5 {
+		t.Errorf("node score = %+v", n)
+	}
+}
+
+func TestFindingsAsReviewText(t *testing.T) {
+	text := findingsText(&review.Findings{Summary: "overall", Findings: []review.Finding{
+		{Title: "Nil map write", Path: "a/b.go", Line: 12, Detail: "m is nil when x"},
+		{Title: "Off by one", Path: "c.go", Line: 3, Detail: "loop runs once too often"},
+	}})
+	for _, want := range []string{"overall", "Nil map write", "a/b.go:12", "m is nil when x", "Off by one", "c.go:3", "loop runs once too often"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text lacks %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestLeakAcrossNodes(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "eval-x-r1")
+	writeRun(t, dir, true, map[string]string{
+		"log":                    "── sisyphus: codex-normal started\n",
+		"nodes/codex-normal/log": `{"type":"item.completed","item":{"text":"see abcdef0123456789 upstream"}}` + "\n",
+	})
+	ss, err := scoreRun(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ss[0].Leaked, []string{"abcdef0123"}) {
+		t.Errorf("leaked = %v", ss[0].Leaked)
+	}
+}
+
+func TestReportTables(t *testing.T) {
+	out, base := t.TempDir(), t.TempDir()
+	run := filepath.Join(out, "runs", "o", "r", "1", "eval-x-r1")
+	writeRun(t, run, true, map[string]string{
+		"run.json":                    `{"pipeline":"panel","nodes":[{"id":"claude-adv","cost_usd":1},{"id":"codex-adv","cost_usd":1},{"id":"synth","cost_usd":1}]}`,
+		"nodes/claude-adv/judge.json": verdict(true),
+	})
+	writeRun(t, filepath.Join(run, "resynth-codex-adv"), false, map[string]string{
+		"run.json": `{"pipeline":"panel","nodes":[{"id":"claude-adv","cost_usd":1},{"id":"synth","cost_usd":0.5}]}`,
+	})
+	writeRun(t, filepath.Join(base, "runs", "o", "r", "1", "eval-x-r1"), false, map[string]string{
+		"log": `{"type":"result","subtype":"success","total_cost_usd":1,"num_turns":3,"duration_ms":1000}` + "\n",
+	})
+	report, err := Report(out, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"| case | run | recall |", "## Per node", "| claude-adv |", "## Resynth", "| codex-adv |", "## Against the baseline",
+		"| variant | runs | recall | must | FP/run | cost/run | Δrecall/Δcost | adopt |"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+	line := func(prefix string) string {
+		for _, l := range strings.Split(report, "\n") {
+			if strings.HasPrefix(l, prefix) {
+				return l
+			}
+		}
+		t.Fatalf("no line %q in:\n%s", prefix, report)
+		return ""
+	}
+	if l := line("| baseline |"); !strings.Contains(l, "$1.00") {
+		t.Errorf("baseline: %s", l)
+	}
+	// must 0 → 1, FP 1 → 1, cost $1 → $3: adopt.
+	if l := line("| end-to-end |"); !strings.Contains(l, "| 1.00 | 1.00 | 1.0 | $3.00 | 0.50 | PASS |") {
+		t.Errorf("end-to-end: %s", l)
+	}
+	if l := line("| resynth codex-adv |"); !strings.HasSuffix(l, "FAIL |") {
+		t.Errorf("resynth: %s", l)
+	}
+	if strings.Contains(strings.Split(report, "## Mean per case")[0], "resynth") {
+		t.Errorf("resynth runs in the end-to-end table:\n%s", report)
+	}
+}
+
+func TestRunnerWaitsBudget(t *testing.T) {
+	out := t.TempDir()
+	resets := time.Now().Add(1500 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+	os.WriteFile(filepath.Join(out, "reviews.json"), []byte(`{"queue":[],"runs":{"o/r#9":[{"id":"x","usage":[{"resets_at":"`+resets+`","first":0.1,"last":0.2}]}]}}`), 0o644)
+	rt := &container.Fake{}
+	rt.OnStart = func(_ context.Context, id string) error { rt.Finish(id, 0, ""); return nil }
+	cfg := config.Config{Review: config.Review{FiveHourPct: 5, MaxTurns: 1, Agent: config.Agent{Vendor: "claude", Model: "opus"},
+		Repos: map[string]config.RepoReview{"o/r": {Image: "img:1"}}}}
+	e := Runner{Cfg: cfg, RT: rt, Out: out}
+	rev, err := review.New(cfg.Review, rt, &tracker.Locks{}, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, clone := gittest.Setup(t)
+	tr := tracker.Tracked{PRRef: github.PRRef{Repo: "o/r", Number: 1}, HeadSHA: gittest.Git(t, clone, "rev-parse", "HEAD"), Worktree: clone}
+	done := make(chan error, 1)
+	go func() {
+		done <- e.runOnce(context.Background(), rev, review.Job{PR: tr, Reason: review.ReasonNew, Base: "b"}, "eval-1", Case{File: "c.json"}, nil)
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if n := len(rt.Started()); n != 0 {
+		t.Fatalf("started %d containers over budget", n)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("never ran after the window reset")
+	}
+	if n := len(rt.Started()); n != 1 {
+		t.Fatalf("started %d", n)
 	}
 }

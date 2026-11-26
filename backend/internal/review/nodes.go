@@ -80,6 +80,8 @@ type pipelineRun struct {
 	o                pipelineOpts
 	base             Run
 	repoDir, related string
+	inputs           string // the run dir whose nodes' out dirs feed the nodes needing them
+	withContext      bool   // base.Dir/context holds the PR's discussion
 
 	mu  sync.Mutex
 	run Run
@@ -100,7 +102,7 @@ func (r *Reviewer) runPipeline(ctx context.Context, run Run, p config.Pipeline, 
 	}
 	nodes := slices.Clone(run.Nodes)
 	r.record(key, run.ID, func(x *Run) { x.Pipeline, x.Nodes = run.Pipeline, nodes })
-	pr := &pipelineRun{r: r, o: o, base: run, run: run}
+	pr := &pipelineRun{r: r, o: o, base: run, run: run, inputs: run.Dir, withContext: r.GitHub != nil}
 
 	repo, ok := r.cfg.Repos[tr.Repo]
 	if !ok {
@@ -160,10 +162,20 @@ func (r *Reviewer) runPipeline(ctx context.Context, run Run, p config.Pipeline, 
 		}
 	}
 
+	run, agentRan, reviewErr := pr.collect(review, reviewErr)
+	if reviewErr != nil && !agentRan && ctx.Err() == nil {
+		reviewErr = retryable{reviewErr} // no agent got to run: likely setup, as with a single run
+	}
+	return run, reviewErr
+}
+
+// collect ends the run: run.Claude is the review node's result with the cost of
+// every node, and its outputs are copied to run.Dir/out unless it failed (err).
+func (pr *pipelineRun) collect(review string, err error) (run Run, agentRan bool, _ error) {
 	pr.mu.Lock()
 	run = pr.run
 	pr.mu.Unlock()
-	cost, agentRan := 0.0, false
+	cost := 0.0
 	var claude *ClaudeResult
 	for _, n := range run.Nodes {
 		cost += n.CostUSD
@@ -176,15 +188,12 @@ func (r *Reviewer) runPipeline(ctx context.Context, run Run, p config.Pipeline, 
 	if claude != nil {
 		claude.CostUSD = cost
 		run.Claude = claude
-		r.record(key, run.ID, func(x *Run) { x.Claude = claude })
+		pr.r.record(run.Job.PR.Key(), run.ID, func(x *Run) { x.Claude = claude })
 	}
-	if reviewErr == nil {
-		reviewErr = copyOut(filepath.Join(nodeDir(run, review), "out"), filepath.Join(run.Dir, "out"), "review.json", "synthesis.json")
+	if err == nil {
+		err = copyOut(filepath.Join(nodeDir(run, review), "out"), filepath.Join(run.Dir, "out"), "review.json", "synthesis.json")
 	}
-	if reviewErr != nil && !agentRan && ctx.Err() == nil {
-		reviewErr = retryable{reviewErr} // no agent got to run: likely setup, as with a single run
-	}
-	return run, reviewErr
+	return run, agentRan, err
 }
 
 // abandon ends a run that failed before any node started: no node stays pending.
@@ -280,7 +289,11 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 	if st := repo.Stack; n.Stack && st != nil && !skipsStack(st, tr.Files) {
 		at := base
 		at.Dir, at.Job.PR.Worktree = dir, wt
-		stack, err = r.startStack(ctx, at, st, nodeStackID(tr, n.ID))
+		id := nodeStackID(tr, n.ID)
+		if pr.o.Eval {
+			id = evalNodeStackID(tr, n.ID)
+		}
+		stack, err = r.startStack(ctx, at, st, id)
 		defer func() { // logged; a stack that won't go stays recorded for the orphan sweep
 			_ = r.removeStacks(func(k string) bool { return k == key+"/"+n.ID })
 		}()
@@ -307,7 +320,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 	if len(n.Needs) > 0 {
 		inputs = map[string]string{}
 		for _, id := range ok {
-			inputs[id] = filepath.Join(nodeDir(base, id), "out")
+			inputs[id] = filepath.Join(pr.inputs, "nodes", id, "out")
 		}
 		meta = filepath.Join(dir, "inputs", "_meta")
 		b, _ := json.Marshal(append([]string{}, failed...))
@@ -318,7 +331,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 			return err
 		}
 	}
-	if r.GitHub != nil {
+	if pr.withContext {
 		if err := os.CopyFS(filepath.Join(dir, "context"), os.DirFS(filepath.Join(base.Dir, "context"))); err != nil {
 			return err
 		}
@@ -345,7 +358,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 			"SISYPHUS_BRANCH": tr.HeadRef, "SISYPHUS_HEAD_SHA": tr.HeadSHA, "SISYPHUS_NODE": n.ID,
 		},
 		Labels: labels, Related: repo.Related, RelatedDir: relatedDir(base),
-		WithContext: r.GitHub != nil, BeforeAgent: beforeAgent,
+		WithContext: pr.withContext, BeforeAgent: beforeAgent,
 		CacheSuffix: "-n" + strconv.Itoa(k), Inputs: inputs, InputsMeta: meta,
 		NodeEnvFile: n.EnvFile, CodexHome: codexHome, MaxTurns: n.MaxTurns,
 	})

@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -51,6 +52,10 @@ func main() {
 	evalOut := flag.String("eval-out", "", "where -eval puts its runs (default ~/.config/sisyphus/eval/runs/<time>); with -judge, the runs to re-judge")
 	evalReps := flag.Int("eval-reps", 3, "runs per case")
 	judge := flag.Bool("judge", false, "re-judge the runs in -eval-out (after editing the cases) and rewrite its report")
+	evalPipeline := flag.String("pipeline", "", "the review.pipelines entry -eval runs (default: each repo's)")
+	evalBaseline := flag.String("eval-baseline", "", "a runs dir the eval report compares against, with an adoption verdict")
+	resynth := flag.String("eval-resynth", "", "re-run only the review node of the pipeline runs in this dir, without the -drop nodes, then judge")
+	drop := flag.String("drop", "", "with -eval-resynth: the reviewer nodes to leave out, comma-separated")
 	flag.Parse()
 
 	// ponytail: 1000 lines covers several ticks; older lines are in the log file.
@@ -71,7 +76,16 @@ func main() {
 		if *evalOut == "" {
 			fatal(errors.New("-judge needs -eval-out"))
 		}
-		if err := eval.Judge(ctx, *evalOut, true); err != nil {
+		if err := eval.Judge(ctx, *evalOut, true, *evalBaseline); err != nil {
+			fatal(err)
+		}
+		return
+	}
+	if *resynth != "" {
+		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err := eval.Resynth(ctx, container.Docker{}, cfg, *resynth, strings.Split(*drop, ","))
+		if err := errors.Join(err, eval.Judge(ctx, *resynth, false, *evalBaseline)); err != nil {
 			fatal(err)
 		}
 		return
@@ -93,7 +107,7 @@ func main() {
 		return
 	}
 	if *evalCases != "" {
-		if err := runEval(ctx, cfg, tr, gh, *evalCases, *evalOut, *evalReps); err != nil {
+		if err := runEval(ctx, cfg, tr, gh, *evalCases, *evalOut, *evalReps, *evalPipeline, *evalBaseline); err != nil {
 			fatal(err)
 		}
 		return
@@ -216,7 +230,7 @@ func openShell(ctx context.Context, cfg config.Config, tr *tracker.Tracker, gh *
 }
 
 // runEval replays cases with this config; the runs and report go to out.
-func runEval(ctx context.Context, cfg config.Config, tr *tracker.Tracker, gh *github.API, cases, out string, reps int) error {
+func runEval(ctx context.Context, cfg config.Config, tr *tracker.Tracker, gh *github.API, cases, out string, reps int, pipeline, baseline string) error {
 	cs, err := eval.LoadCases(cases)
 	if err != nil {
 		return err
@@ -227,7 +241,7 @@ func runEval(ctx context.Context, cfg config.Config, tr *tracker.Tracker, gh *gi
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	slog.Info("eval", "cases", len(cs), "reps", reps, "out", out)
-	return eval.Runner{Cfg: cfg, RT: container.Docker{}, GH: gh, Locks: tr.Locks, Out: out, Reps: reps}.Run(ctx, cs)
+	return eval.Runner{Cfg: cfg, RT: container.Docker{}, GH: gh, Locks: tr.Locks, Out: out, Reps: reps, Pipeline: pipeline, Baseline: baseline}.Run(ctx, cs)
 }
 
 // restart re-execs sisyphus with the same arguments, so saved settings apply.

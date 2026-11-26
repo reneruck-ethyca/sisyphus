@@ -53,11 +53,19 @@ func stackID(tr tracker.Tracked) string { return "pr-" + strconv.Itoa(tr.Number)
 // nodeStackID is a pipeline node's own stack id, beside the PR's.
 func nodeStackID(tr tracker.Tracked, node string) string { return stackID(tr) + "-" + node }
 
+// evalNodeStackID is an eval node's stack id: never a live review's, which
+// may be up for the same PR (and would be downed with its volumes after the node).
+func evalNodeStackID(tr tracker.Tracked, node string) string {
+	return "ev-" + strconv.Itoa(tr.Number) + "-" + node
+}
+
 // stackKey is where r.st.Stacks records the stack with id: the PR's key, or
 // "<key>/<node>" for a node's.
 func stackKey(tr tracker.Tracked, id string) (key, node string) {
-	if node, ok := strings.CutPrefix(id, stackID(tr)+"-"); ok {
-		return tr.Key() + "/" + node, node
+	for _, prefix := range []string{stackID(tr) + "-", evalNodeStackID(tr, "")} {
+		if node, ok := strings.CutPrefix(id, prefix); ok {
+			return tr.Key() + "/" + node, node
+		}
 	}
 	return tr.Key(), ""
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -111,11 +112,18 @@ type Runner struct {
 	Locks *tracker.Locks
 	Out   string // runs land in Out/runs/<owner>/<repo>/<n>/eval-<sha>-r<k>/
 	Reps  int
+	// Pipeline names the review.pipelines entry to run ("" = the repo's, as
+	// for a first review); a multi-node one runs each node in its own container.
+	Pipeline string
+	Baseline string // a runs dir the report compares against ("" = none)
 }
 
 // Run runs every case Reps times, one run at a time, then judges them. A
 // case that can't be set up is skipped; the error says which.
 func (e Runner) Run(ctx context.Context, cases []Case) error {
+	if _, _, err := e.pipeline(""); err != nil {
+		return err
+	}
 	rev, err := review.New(e.Cfg.Review, e.RT, e.Locks, e.Out)
 	if err != nil {
 		return err
@@ -129,7 +137,34 @@ func (e Runner) Run(ctx context.Context, cases []Case) error {
 			break
 		}
 	}
-	return errors.Join(append(errs, Judge(ctx, e.Out, false))...)
+	return errors.Join(append(errs, Judge(ctx, e.Out, false, e.Baseline))...)
+}
+
+// pipeline is the pipeline the runs of repo's cases run.
+func (e Runner) pipeline(repo string) (string, config.Pipeline, error) {
+	if e.Pipeline == "" {
+		name, p := e.Cfg.Review.PipelineFor(repo)
+		return name, p, nil
+	}
+	p, ok := e.Cfg.Review.Pipelines[e.Pipeline]
+	if !ok && e.Pipeline != "single" {
+		return "", p, fmt.Errorf("no pipeline %q in review.pipelines", e.Pipeline)
+	}
+	return e.Pipeline, p, nil
+}
+
+// started says a pipeline run got as far as starting a node: it counts, as a
+// single run does once its container started.
+func started(run review.Run) bool {
+	return slices.ContainsFunc(run.Nodes, func(n review.NodeRun) bool { return !n.Started.IsZero() })
+}
+
+func writeMeta(dir string, m runMeta) error {
+	b, _ := json.MarshalIndent(m, "", "  ")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "eval.json"), b, 0o644)
 }
 
 type pull struct {
@@ -230,14 +265,29 @@ func prepareClone(ctx context.Context, dir string, ref github.PRRef, c Case, p p
 	return sha, base, leaks, nil
 }
 
-func (e Runner) runOnce(ctx context.Context, rev *review.Reviewer, job review.Job, id string, c Case, leaks []string) error {
+func (e Runner) runOnce(ctx context.Context, rev *review.Reviewer, job review.Job, id string, c Case, leaks []string) (err error) {
+	if err := rev.WaitBudget(ctx); err != nil {
+		return err
+	}
+	name, p, err := e.pipeline(job.PR.Repo)
+	if err != nil {
+		return err
+	}
+	meta := runMeta{Case: c.File, Gold: c, Leaks: leaks, Started: time.Now()}
+	if len(p.Nodes) > 1 {
+		job.Pipeline = name
+		run, err := rev.EvalPipeline(ctx, job, id, p)
+		if started(run) {
+			err = errors.Join(err, writeMeta(run.Dir, meta))
+		}
+		return err
+	}
 	run, spec, stop, err := rev.Eval(ctx, job, id)
 	defer stop()
 	if err != nil {
 		return err
 	}
-	meta, _ := json.MarshalIndent(runMeta{Case: c.File, Gold: c, Leaks: leaks, Started: time.Now()}, "", "  ")
-	if err := os.WriteFile(filepath.Join(run.Dir, "eval.json"), meta, 0o644); err != nil {
+	if err := writeMeta(run.Dir, meta); err != nil {
 		return err
 	}
 	log, err := os.Create(filepath.Join(run.Dir, "log"))
@@ -261,6 +311,7 @@ func (e Runner) runOnce(ctx context.Context, rev *review.Reviewer, job review.Jo
 			slog.Warn("eval: removing container", "run", id, "err", err)
 		}
 	}()
+	defer func() { rev.EvalDone(run, err) }() // after the log is complete
 	if err := e.RT.Logs(ctx, cid, log); err != nil && ctx.Err() == nil {
 		slog.Warn("eval: logs", "run", id, "err", err)
 	}

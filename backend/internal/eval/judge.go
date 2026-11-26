@@ -61,26 +61,38 @@ unless the label is "gold".
 ## Notes
 %s
 
-## The review to score (review.json)
+## The review to score (%s)
 %s
 `
 
-// Judge scores every run under out that has no judge.json yet (or all, with
-// redo), then writes out/report.md.
-func Judge(ctx context.Context, out string, redo bool) error {
+// Judge scores every run under out, and each of its reviewer nodes, that has no
+// judge.json yet (or all, with redo), then writes out/report.md, comparing
+// against the runs in baseline ("" = none).
+func Judge(ctx context.Context, out string, redo bool, baseline string) error {
 	dirs, err := runDirs(out)
 	if err != nil {
 		return err
 	}
+	todo := func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, "judge.json"))
+		return redo || err != nil
+	}
 	for _, d := range dirs {
-		if _, err := os.Stat(filepath.Join(d, "judge.json")); err == nil && !redo {
-			continue
+		if todo(d) {
+			if err := judgeRun(ctx, d); err != nil {
+				slog.Error("eval: judging", "run", d, "err", err)
+			}
 		}
-		if err := judgeRun(ctx, d); err != nil {
-			slog.Error("eval: judging", "run", d, "err", err)
+		nodes, _ := filepath.Glob(filepath.Join(d, "nodes", "*", "out", "findings.json"))
+		for _, f := range nodes {
+			if nd := filepath.Dir(filepath.Dir(f)); todo(nd) {
+				if err := judgeNode(ctx, d, nd); err != nil {
+					slog.Error("eval: judging", "run", d, "node", filepath.Base(nd), "err", err)
+				}
+			}
 		}
 	}
-	report, err := Report(out)
+	report, err := Report(out, baseline)
 	if err != nil {
 		return err
 	}
@@ -128,9 +140,43 @@ func judgeRun(ctx context.Context, dir string) error {
 		rf = &review.ReviewFile{}
 	}
 	reviewJSON, _ := json.MarshalIndent(rf, "", "  ")
+	return judge(ctx, c, "review.json", string(reviewJSON), dir)
+}
+
+// judgeNode scores a reviewer node's findings.json, rendered as review text.
+func judgeNode(ctx context.Context, run, dir string) error {
+	_, c, err := readMeta(run)
+	if err != nil {
+		return err
+	}
+	f, err := review.ReadFindings(filepath.Join(dir, "out"))
+	if err != nil {
+		return err
+	}
+	return judge(ctx, c, "a reviewer's findings", findingsText(f), dir)
+}
+
+// findingsText is a reviewer's findings as a review's text: what the judge reads.
+func findingsText(f *review.Findings) string {
+	var b strings.Builder
+	b.WriteString(f.Summary + "\n")
+	for _, x := range f.Findings {
+		fmt.Fprintf(&b, "\n### [%s] %s (%s:%d)\n%s\n", x.Severity, x.Title, x.Path, x.Line, x.Detail)
+		if x.Evidence != "" {
+			b.WriteString("Evidence: " + x.Evidence + "\n")
+		}
+		if x.Suggestion != "" {
+			b.WriteString("Suggestion: " + x.Suggestion + "\n")
+		}
+	}
+	return b.String()
+}
+
+// judge has the judge score text, labelled what, against c, into dir/judge.json.
+func judge(ctx context.Context, c Case, what, text, dir string) error {
 	gold, _ := json.MarshalIndent(c.Findings, "", "  ")
 	non, _ := json.MarshalIndent(c.NonIssues, "", "  ")
-	prompt := fmt.Sprintf(judgePrompt, gold, non, c.Notes, reviewJSON)
+	prompt := fmt.Sprintf(judgePrompt, gold, non, c.Notes, what, text)
 
 	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", JudgeModel, "--output-format", "json",
 		"--json-schema", verdictSchema, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands")
@@ -155,9 +201,11 @@ func judgeRun(ctx context.Context, dir string) error {
 	return os.WriteFile(filepath.Join(dir, "judge.json"), res.Structured, 0o644)
 }
 
-// Score is one judged run.
+// Score is one judged run, or one node of it.
 type Score struct {
 	Case, Run     string
+	Node          string  // the reviewer node scored; "" = the run's review (end to end)
+	Resynth       string  // the nodes a resynth dropped ("" = not one); Run is the run it re-ran
 	Recall        float64 // found = 1, partial = ½, weighted must 3, should 2, nice 1
 	MustRecall    float64 // the same over must findings; -1 = the case has none
 	FalsePos, New int
@@ -200,19 +248,15 @@ func score(c Case, v Verdict) (recall, must float64) {
 	return recall, must
 }
 
-func scoreRun(dir string) (Score, error) {
-	m, c, err := readMeta(dir)
-	if err != nil {
-		return Score{}, err
-	}
-	s := Score{Case: filepath.Base(c.File), Run: filepath.Base(dir)}
+// judged fills in s from the verdict in dir/judge.json.
+func (s *Score) judged(c Case, dir string) error {
 	var v Verdict
 	b, err := os.ReadFile(filepath.Join(dir, "judge.json"))
 	if err == nil {
 		err = json.Unmarshal(b, &v)
 	}
 	if err != nil {
-		return s, fmt.Errorf("not judged: %w", err)
+		return fmt.Errorf("not judged: %w", err)
 	}
 	s.Recall, s.MustRecall = score(c, v)
 	for _, p := range v.Produced {
@@ -223,6 +267,24 @@ func scoreRun(dir string) (Score, error) {
 			s.New++
 			s.NewFindings = append(s.NewFindings, p.Summary)
 		}
+	}
+	return nil
+}
+
+// scoreRun scores a run end to end, then each of its judged nodes. A pipeline
+// run's usage comes from its run.json (Codex logs carry no cost), its leaks
+// from every node's log.
+func scoreRun(dir string) ([]Score, error) {
+	m, c, err := readMeta(dir)
+	if err != nil {
+		return nil, err
+	}
+	s := Score{Case: filepath.Base(c.File), Run: filepath.Base(dir)}
+	if v, ok := strings.CutPrefix(s.Run, "resynth-"); ok {
+		s.Run, s.Resynth = filepath.Base(filepath.Dir(dir)), v
+	}
+	if err := s.judged(c, dir); err != nil {
+		return []Score{s}, err
 	}
 	if rf, _ := review.ReadReviewFile(dir); rf != nil {
 		s.Verdict = rf.Event
@@ -235,7 +297,50 @@ func scoreRun(dir string) (Score, error) {
 	}
 	s.VerdictOK = s.Verdict == c.Verdict
 	s.Ended, s.Cost, s.Turns, s.Duration, s.Leaked = readLog(filepath.Join(dir, "log"), m.Leaks)
-	return s, nil
+
+	var run review.Run
+	if b, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
+		_ = json.Unmarshal(b, &run) // ponytail: unreadable = no node usage; the scores still stand
+	}
+	if len(run.Nodes) > 0 {
+		s.Ended, s.Cost, s.Turns, s.Duration = "", 0, 0, 0
+		if run.Claude != nil {
+			s.Ended = run.Claude.Subtype
+		}
+		if !run.Finished.IsZero() {
+			s.Duration = run.Finished.Sub(run.Started)
+		}
+		for _, n := range run.Nodes {
+			s.Cost += n.CostUSD
+			if n.Result != nil {
+				s.Turns += n.Result.NumTurns
+			}
+		}
+	}
+	scores := []Score{s}
+	nodes, _ := filepath.Glob(filepath.Join(dir, "nodes", "*"))
+	for _, nd := range nodes {
+		_, _, _, _, leaked := readLog(filepath.Join(nd, "log"), m.Leaks)
+		scores[0].Leaked = append(scores[0].Leaked, leaked...)
+		ns := Score{Case: s.Case, Run: s.Run, Resynth: s.Resynth, Node: filepath.Base(nd), Leaked: leaked}
+		if ns.judged(c, nd) != nil {
+			continue
+		}
+		if i := slices.IndexFunc(run.Nodes, func(n review.NodeRun) bool { return n.ID == ns.Node }); i >= 0 {
+			n := run.Nodes[i]
+			ns.Cost = n.CostUSD
+			if n.Result != nil {
+				ns.Ended, ns.Turns = n.Result.Subtype, n.Result.NumTurns
+			}
+			if !n.Finished.IsZero() {
+				ns.Duration = n.Finished.Sub(n.Started)
+			}
+		}
+		scores = append(scores, ns)
+	}
+	slices.Sort(scores[0].Leaked)
+	scores[0].Leaked = slices.Compact(scores[0].Leaked)
+	return scores, nil
 }
 
 // readLog takes the result line's usage from a run's log and the leaked
@@ -267,38 +372,64 @@ func readLog(file string, leaks []string) (ended string, cost float64, turns int
 	return
 }
 
-// Report is a markdown table of every judged run under out, by case.
-func Report(out string) (string, error) {
+// scoreAll scores every run under out: end to end, its nodes', resynths'.
+func scoreAll(out string) (end, nodes, resynths []Score, notScored string, err error) {
 	dirs, err := runDirs(out)
 	if err != nil {
-		return "", err
+		return nil, nil, nil, "", err
 	}
-	var scores []Score
 	var sb strings.Builder
 	for _, d := range dirs {
-		s, err := scoreRun(d)
+		ss, err := scoreRun(d)
 		if err != nil {
 			fmt.Fprintf(&sb, "- %s: %v\n", d, err)
 			continue
 		}
-		scores = append(scores, s)
+		for _, s := range ss {
+			switch {
+			case s.Node != "":
+				nodes = append(nodes, s)
+			case s.Resynth != "":
+				resynths = append(resynths, s)
+			default:
+				end = append(end, s)
+			}
+		}
 	}
-	slices.SortFunc(scores, func(a, b Score) int { return strings.Compare(a.Case+a.Run, b.Case+b.Run) })
+	for _, ss := range [][]Score{end, nodes, resynths} {
+		slices.SortFunc(ss, func(a, b Score) int {
+			return strings.Compare(a.Case+a.Run+a.Resynth+a.Node, b.Case+b.Run+b.Resynth+b.Node)
+		})
+	}
+	return end, nodes, resynths, sb.String(), nil
+}
+
+func fmtMust(m float64) string {
+	if m < 0 {
+		return "–"
+	}
+	return fmt.Sprintf("%.2f", m)
+}
+
+// Report is a markdown table of every judged run under out, by case; then
+// tables per node and per resynth, and each variant against the runs in
+// baseline ("" = none).
+func Report(out, baseline string) (string, error) {
+	scores, nodes, resynths, notScored, err := scoreAll(out)
+	if err != nil {
+		return "", err
+	}
 	var table strings.Builder
 	fmt.Fprintf(&table, "# Eval %s\n\n", out)
 	table.WriteString("| case | run | recall | must | false pos | new | verdict | reproduced | cost | turns | min | ended | leaked |\n")
 	table.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, s := range scores {
-		must := "–"
-		if s.MustRecall >= 0 {
-			must = fmt.Sprintf("%.2f", s.MustRecall)
-		}
 		ok := "✗"
 		if s.VerdictOK {
 			ok = "✓"
 		}
 		fmt.Fprintf(&table, "| %s | %s | %.2f | %s | %d | %d | %s %s | %d | $%.2f | %d | %.0f | %s | %s |\n",
-			s.Case, s.Run, s.Recall, must, s.FalsePos, s.New, ok, s.Verdict, s.Reproduced, s.Cost, s.Turns,
+			s.Case, s.Run, s.Recall, fmtMust(s.MustRecall), s.FalsePos, s.New, ok, s.Verdict, s.Reproduced, s.Cost, s.Turns,
 			s.Duration.Minutes(), s.Ended, strings.Join(s.Leaked, " "))
 	}
 	byCase := map[string][]Score{}
@@ -324,8 +455,96 @@ func Report(out string) (string, error) {
 			fmt.Fprintf(&table, "- %s %s: %s\n", s.Case, s.Run, f)
 		}
 	}
-	if sb.Len() > 0 {
-		table.WriteString("\n## Not scored\n\n" + sb.String())
+
+	if len(nodes) > 0 {
+		table.WriteString("\n## Per node\n\n| case | run | node | recall | must | false pos | new | cost | turns | min | ended | leaked |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+		byNode := map[string][]Score{}
+		for _, s := range nodes {
+			fmt.Fprintf(&table, "| %s | %s | %s | %.2f | %s | %d | %d | $%.2f | %d | %.0f | %s | %s |\n", s.Case, s.Run, s.Node,
+				s.Recall, fmtMust(s.MustRecall), s.FalsePos, s.New, s.Cost, s.Turns, s.Duration.Minutes(), s.Ended, strings.Join(s.Leaked, " "))
+			byNode[s.Node] = append(byNode[s.Node], s)
+		}
+		table.WriteString("\n| node | runs | recall | must | FP/run | cost/run |\n|---|---|---|---|---|---|\n")
+		for _, id := range slices.Sorted(maps.Keys(byNode)) {
+			m := mean(byNode[id])
+			fmt.Fprintf(&table, "| %s | %d | %.2f | %s | %.1f | $%.2f |\n", id, m.runs, m.recall, fmtMust(m.must), m.fp, m.cost)
+		}
+	}
+	byDrop := map[string][]Score{}
+	if len(resynths) > 0 {
+		table.WriteString("\n## Resynth (the review node re-run without the dropped nodes; cost: the kept nodes' plus the new review's)\n\n" +
+			"| case | run | dropped | recall | must | false pos | new | cost | ended |\n|---|---|---|---|---|---|---|---|---|\n")
+		for _, s := range resynths {
+			fmt.Fprintf(&table, "| %s | %s | %s | %.2f | %s | %d | %d | $%.2f | %s |\n", s.Case, s.Run, s.Resynth,
+				s.Recall, fmtMust(s.MustRecall), s.FalsePos, s.New, s.Cost, s.Ended)
+			byDrop[s.Resynth] = append(byDrop[s.Resynth], s)
+		}
+	}
+
+	var base *summary
+	if baseline != "" {
+		b, _, _, _, err := scoreAll(baseline)
+		if err != nil || len(b) == 0 {
+			return "", fmt.Errorf("baseline %s: no judged runs (%v)", baseline, err)
+		}
+		m := mean(b)
+		base = &m
+		fmt.Fprintf(&table, "\n## Against the baseline (%s)\n\nadopt: must-recall +0.15 or more, FP/run no higher, cost/run at most 4× the baseline's.\n\n", baseline)
+	} else {
+		table.WriteString("\n## Variants\n\n")
+	}
+	table.WriteString("| variant | runs | recall | must | FP/run | cost/run | Δrecall/Δcost | adopt |\n|---|---|---|---|---|---|---|---|\n")
+	row := func(name string, m summary) {
+		delta, adopt := "–", "–"
+		if base != nil && name != "baseline" {
+			if d := m.cost - base.cost; d > 0 {
+				delta = fmt.Sprintf("%.2f", (m.recall-base.recall)/d)
+			}
+			adopt = "n/a"
+			if m.must >= 0 && base.must >= 0 {
+				adopt = "FAIL"
+				if m.must-base.must >= 0.15-1e-9 && m.fp <= base.fp+1e-9 && m.cost <= 4*base.cost+1e-9 {
+					adopt = "PASS"
+				}
+			}
+		}
+		fmt.Fprintf(&table, "| %s | %d | %.2f | %s | %.1f | $%.2f | %s | %s |\n", name, m.runs, m.recall, fmtMust(m.must), m.fp, m.cost, delta, adopt)
+	}
+	if base != nil {
+		row("baseline", *base)
+	}
+	if len(scores) > 0 {
+		row("end-to-end", mean(scores))
+	}
+	for _, d := range slices.Sorted(maps.Keys(byDrop)) {
+		row("resynth "+d, mean(byDrop[d]))
+	}
+	if notScored != "" {
+		table.WriteString("\n## Not scored\n\n" + notScored)
 	}
 	return table.String(), nil
+}
+
+// summary is the mean of a variant's runs.
+type summary struct {
+	runs                   int
+	recall, must, fp, cost float64 // must -1 = no run had must findings
+}
+
+func mean(ss []Score) summary {
+	m := summary{runs: len(ss), must: -1}
+	musts := 0
+	for _, s := range ss {
+		m.recall, m.fp, m.cost = m.recall+s.Recall, m.fp+float64(s.FalsePos), m.cost+s.Cost
+		if s.MustRecall >= 0 {
+			m.must, musts = max(m.must, 0)+s.MustRecall, musts+1
+		}
+	}
+	if n := float64(len(ss)); n > 0 {
+		m.recall, m.fp, m.cost = m.recall/n, m.fp/n, m.cost/n
+	}
+	if musts > 0 {
+		m.must /= float64(musts)
+	}
+	return m
 }

@@ -92,7 +92,7 @@ place (same PID, so the LaunchAgent is happy; review containers are re-attached)
 | `review.agent` | `{"vendor":"claude","model":"opus","effort":"medium"}` | app-wide default review profile; a tracked PR can override it in the dashboard |
 | `review.max_turns` | `200` | Claude turn limit; hitting it fails the run |
 | `review.max_budget_usd` | `0` (none) | spend limit (only enforced with API-key auth) |
-| `review.prompt_file` | built-in | Go `text/template` prompt (see `internal/review/prompt.md`) |
+| `review.prompt_file` | built-in | Go `text/template` prompt (built in: `internal/review/prompts/preamble.md` plus `role-review.md`) |
 | `review.env_file` | `~/.config/sisyphus/review.env` | `CLAUDE_CODE_OAUTH_TOKEN` or optional `OPENAI_API_KEY`, and a read-only `GH_TOKEN` for `gh pr diff` (sisyphus posts with your host `gh` login) |
 | `review.codex_home` | `~/.config/sisyphus/codex` | private persistent Codex CLI state and ChatGPT sign-in for review containers |
 | `review.env` | `[]` | names of variables copied from sisyphus's environment |
@@ -305,9 +305,39 @@ then a judge (`claude -p`, no tools) scores every run against its case and the r
   clone, so a run that went looking for them is marked, not prevented
 
 A variant is a sisyphus config (`-config`): image, prompt, model and turn limit come from it, so to
-compare two, run the same cases with each and compare the reports. Run evals while the app is idle; they
-don't wait on `review.five_hour_percent`. Keep cases out of this repo (it's public); the default spot
-is `~/.config/sisyphus/eval/cases/`. A case:
+compare two, run the same cases with each and compare the reports. `-pipeline <name>` picks the
+`review.pipelines` entry the runs use (default: each repo's, as for a first review). A multi-node
+pipeline runs each node in its own container, as a review does; its node stacks run under `ev-<n>-<node>`,
+not the app's ids. Before each run the eval waits while `review.five_hour_percent` of the 5-hour
+window is used, counting its own runs (kept in `reviews.json` in the runs dir), not the app's: run
+evals while the app is idle. Keep cases out of this repo (it's public); the default spot is
+`~/.config/sisyphus/eval/cases/`.
+
+For a pipeline run the judge also scores each reviewer node's `findings.json` (as review text, into
+`nodes/<id>/judge.json`), and the report adds a **per-node** table (recall, must-recall, false
+positives, cost per run and node). Cost is every node's: Claude's reported cost, Codex's priced from
+`review.prices`.
+
+`bin/sisyphus -eval-resynth <runs dir> -drop codex-normal,codex-adv` measures what reviewers add without
+re-running them: for each pipeline run in the dir it re-runs only the review node, on the stored outputs
+of the other reviewers, told the dropped ones are missing. Each variant lands in
+`<run>/resynth-<dropped ids, joined by ->/` (its own `out/`, `log`, `judge.json`), is judged, and goes in
+the report's **resynth** table; its cost is the kept reviewers' plus the new review node's. A variant
+already there is kept.
+
+`-eval-baseline <runs dir>` (with `-eval`, `-judge` or `-eval-resynth`) adds a table with one line per
+variant (the baseline, the runs end to end, each resynth): recall, must-recall, false positives per run,
+cost per run, Δrecall/Δcost against the baseline, and the adoption verdict: PASS when must-recall is
+up by 0.15 or more, false positives per run are no higher, and cost per run is at most 4× the
+baseline's. For example, baseline `single` against `panel`:
+
+```sh
+bin/sisyphus -eval ~/.config/sisyphus/eval/cases -eval-reps 2 -pipeline single -eval-out ~/evals/single
+bin/sisyphus -eval ~/.config/sisyphus/eval/cases -eval-reps 2 -pipeline panel -eval-out ~/evals/panel -eval-baseline ~/evals/single
+bin/sisyphus -eval-resynth ~/evals/panel -drop codex-normal,codex-adv -eval-baseline ~/evals/single
+```
+
+A case:
 
 ```json
 {"pr": "ethyca/fidesplus#6529", "sha": "d963d1a7edb5", "cutoff": "2026-10-26T17:17:00Z",

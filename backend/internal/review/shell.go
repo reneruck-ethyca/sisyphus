@@ -7,9 +7,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/container"
 	"github.com/reneruck/sisyphus/internal/tracker"
 )
@@ -94,4 +96,120 @@ func (r *Reviewer) Eval(ctx context.Context, job Job, runID string) (run Run, sp
 	}
 	spec.Labels = map[string]string{"sisyphus.eval": job.PR.Key()} // not "sisyphus", as with Shell
 	return run, spec, stop, nil
+}
+
+// EvalPipeline runs pipeline p for `sisyphus -eval`, as Eval does a single run:
+// job.PR's worktree at its HeadSHA, job.Base and job.Pipeline set, agents without
+// a GitHub token, nothing posted. Node stacks run under ids of their own. The run
+// is recorded in r's store (see EvalDone).
+func (r *Reviewer) EvalPipeline(ctx context.Context, job Job, runID string, p config.Pipeline) (Run, error) {
+	run := Run{ID: runID, Job: job, Dir: filepath.Join(r.dir, "runs", prPath(job.PR.Key()), runID), Started: time.Now(), Status: Running}
+	if why := r.envFilesMissing(job.PR.Repo, r.cfg.Repos[job.PR.Repo]); why != "" {
+		return run, errors.New(why)
+	}
+	run, err := r.runPipeline(ctx, run, p, pipelineOpts{Eval: true})
+	dropRelated(run)
+	r.EvalDone(run, err)
+	return run, err
+}
+
+// EvalSynth re-runs only p's review node of stored, a pipeline run of the eval,
+// into dir, for `sisyphus -eval-resynth`. It reads the stored outputs of the
+// nodes it needs, but not drop's: those, like the ones that failed, it is told
+// are missing (min_needs doesn't apply; one input will do). The other stored
+// nodes stay in the run's Nodes, so its cost is a pipeline's without drop.
+// stored.Job.PR.Worktree must be in the PR's clone, which has its head.
+func (r *Reviewer) EvalSynth(ctx context.Context, stored Run, p config.Pipeline, dir string, drop []string) (Run, error) {
+	i := slices.IndexFunc(p.Nodes, func(n config.PipelineNode) bool { return n.Output == "review" })
+	has := func(id string) bool {
+		return slices.ContainsFunc(stored.Nodes, func(n NodeRun) bool { return n.ID == id })
+	}
+	if i < 0 || !has(p.Nodes[i].ID) {
+		return stored, fmt.Errorf("%s: no review node of pipeline %q", stored.Dir, stored.Pipeline)
+	}
+	synth := p.Nodes[i]
+	for _, id := range drop {
+		if id == synth.ID || !has(id) {
+			return stored, fmt.Errorf("%s: can't drop %q: not one of the run's reviewer nodes", stored.Dir, id)
+		}
+	}
+	var ok, failed []string
+	for _, id := range synth.Needs {
+		if slices.ContainsFunc(stored.Nodes, func(n NodeRun) bool { return n.ID == id && n.Status == Succeeded }) && !slices.Contains(drop, id) {
+			ok = append(ok, id)
+		} else {
+			failed = append(failed, id)
+		}
+	}
+	if len(ok) == 0 {
+		return stored, fmt.Errorf("%s: no input left for %s", stored.Dir, synth.ID)
+	}
+	run := stored
+	run.ID, run.Dir, run.Started, run.Finished, run.Status, run.Error = stored.ID+"-"+filepath.Base(dir), dir, time.Now(), time.Time{}, Running, ""
+	run.Claude, run.Usage, run.Stack, run.Nodes = nil, nil, nil, nil
+	for _, n := range stored.Nodes {
+		if n.ID != synth.ID && !slices.Contains(drop, n.ID) {
+			run.Nodes = append(run.Nodes, n)
+		}
+	}
+	run.Nodes = append(run.Nodes, NodeRun{ID: synth.ID, Status: NodePending, Agent: r.nodeAgent(synth)})
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return run, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "log"), nil, 0o644); err != nil {
+		return run, err
+	}
+	pr := &pipelineRun{r: r, o: pipelineOpts{Eval: true}, base: run, run: run, inputs: stored.Dir}
+	if _, err := os.Stat(filepath.Join(stored.Dir, "context")); err == nil {
+		if err := os.CopyFS(filepath.Join(dir, "context"), os.DirFS(filepath.Join(stored.Dir, "context"))); err != nil {
+			return run, err
+		}
+		pr.withContext = true
+	}
+	var err error
+	if pr.repoDir, err = repoDir(ctx, run.Job.PR.Worktree); err != nil {
+		return run, err
+	}
+	// ponytail: without GitHub this is related.base, not the original run's pick; copy its related/ if a case depends on it
+	if pr.related, err = r.checkoutRelated(ctx, run, r.cfg.Repos[run.Job.PR.Repo].Related); err != nil {
+		return run, err
+	}
+	defer dropRelated(run)
+	run, _, err = pr.collect(synth.ID, pr.node(ctx, synth, 0, ok, failed))
+	r.EvalDone(run, err)
+	return run, err
+}
+
+// EvalDone records a finished eval run in r's store, so WaitBudget counts what
+// it used of the 5-hour window. A single run's use is read from its log.
+func (r *Reviewer) EvalDone(run Run, err error) {
+	run.Status, run.Finished = Succeeded, time.Now()
+	if err != nil {
+		run.Status, run.Error = Failed, err.Error()
+	}
+	if len(run.Nodes) == 0 {
+		if b, err := os.ReadFile(filepath.Join(run.Dir, "log")); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if _, _, w := parseLine(0, line); w != nil && w.plausible(time.Now()) {
+					run.Usage = observe(run.Usage, *w)
+				}
+			}
+		}
+	}
+	r.mu.Lock()
+	r.appendRunLocked(run.Job.PR.Key(), run)
+	r.saveLocked()
+	r.mu.Unlock()
+}
+
+// WaitBudget blocks while the 5-hour budget holds reviews back, as dispatch does.
+func (r *Reviewer) WaitBudget(ctx context.Context) error {
+	for !r.checkBudget() {
+		select {
+		case <-time.After(r.budgetWait()):
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
+	return nil
 }
