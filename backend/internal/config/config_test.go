@@ -297,8 +297,8 @@ func TestFidesplusScratchAndMountPoints(t *testing.T) {
 const panelJSON = `{"nodes": [
   {"id": "claude-normal", "agent": {"vendor":"claude","model":"opus","effort":"medium"}, "prompt": "normal", "output": "findings"},
   {"id": "claude-adv", "agent": {"vendor":"claude","model":"opus","effort":"high"}, "prompt": "adversarial", "output": "findings", "stack": true},
-  {"id": "codex-normal", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"medium"}, "prompt": "normal", "output": "findings"},
-  {"id": "codex-adv", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"high"}, "prompt": "adversarial", "output": "findings", "stack": true},
+  {"id": "codex-normal", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"medium"}, "prompt": "normal", "output": "findings", "env_file": "~/k.env"},
+  {"id": "codex-adv", "agent": {"vendor":"codex","model":"gpt-5.5","effort":"high"}, "prompt": "adversarial", "output": "findings", "stack": true, "env_file": "~/k.env"},
   {"id": "synth", "agent": {"vendor":"claude","model":"opus"}, "prompt": "synthesize", "output": "review",
    "needs": ["claude-normal","claude-adv","codex-normal","codex-adv"], "min_needs": 1}]}`
 
@@ -306,6 +306,7 @@ func TestPipelineConfig(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	os.WriteFile(filepath.Join(home, "mine.md"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(home, "k.env"), []byte("OPENAI_API_KEY=x"), 0o644)
 	node := func(id, prompt, output, extra string) string {
 		return `{"id":"` + id + `","prompt":"` + prompt + `","output":"` + output + `"` + extra + `}`
 	}
@@ -329,6 +330,12 @@ func TestPipelineConfig(t *testing.T) {
 		{"min_needs negative", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":-1`) + `]}}}}`, `"p"`},
 		{"multi-node single", `{"review":{"pipelines":{"single":{"nodes":[` + node("a", "normal", "findings", "") + `,` + rev + `]}}}}`, `"single"`},
 		{"meta id", `{"review":{"pipelines":{"p":{"nodes":[` + node("_meta", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["_meta"]`) + `]}}}}`, `"_meta"`},
+		{"codex without env_file", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", `,"agent":{"vendor":"codex","model":"m"}`) + `,` + node("r", "synthesize", "review", `,"needs":["a"]`) + `]}}}}`, `node "a": a Codex node`},
+		{"default codex without env_file", `{"review":{"agent":{"vendor":"codex","model":"m"},"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"agent":{"vendor":"claude","model":"opus"}`) + `]}}}}`, `node "a": a Codex node`},
+		{"single codex without env_file", `{"review":{"agent":{"vendor":"codex","model":"m"},"pipelines":{"p":{"nodes":[` + rev + `]}}}}`, ""},
+		{"missing env_file", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "review", `,"env_file":"~/gone.env"`) + `]}}}}`, `pipelines["p"]: node "r"`},
+		{"bad id", `{"review":{"pipelines":{"p":{"nodes":[` + node("A b", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["A b"]`) + `]}}}}`, `"A b"`},
+		{"dotted id", `{"review":{"pipelines":{"p":{"nodes":[` + node("..", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":[".."]`) + `]}}}}`, `".."`},
 		{"bad agent", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "review", `,"agent":{"vendor":"x","model":"m"}`) + `]}}}}`, `"p"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

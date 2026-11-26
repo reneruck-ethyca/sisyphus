@@ -262,8 +262,9 @@ type Review struct {
 
 // Price is USD per million tokens.
 type Price struct {
-	InputPerM  float64 `json:"input_per_m"`
-	OutputPerM float64 `json:"output_per_m"`
+	InputPerM       float64 `json:"input_per_m"`
+	CachedInputPerM float64 `json:"cached_input_per_m"` // 0 = input_per_m
+	OutputPerM      float64 `json:"output_per_m"`
 }
 
 // PipelineNode is one container run in a pipeline.
@@ -303,7 +304,11 @@ func (r Review) PipelineFor(repo string) (string, Pipeline) {
 	return name, Pipeline{Nodes: []PipelineNode{{ID: "review", Prompt: "review", Output: "review"}}}
 }
 
-func (p Pipeline) check(maxConcurrent int) error {
+// nodeID: ids name dirs, containers and compose projects. A leading _ is out,
+// so _meta (mounted beside the inputs) can't be one.
+var nodeID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+func (p Pipeline) check(defaultAgent Agent, maxConcurrent int) error {
 	g := p.Graph()
 	if err := pipeline.Validate(g); err != nil {
 		return err
@@ -316,12 +321,22 @@ func (p Pipeline) check(maxConcurrent int) error {
 	}
 	count := 0
 	for _, n := range p.Nodes {
-		if n.ID == "_meta" { // mounted at /sisyphus/inputs/_meta, beside the inputs
-			return fmt.Errorf("node id %q is reserved", n.ID)
+		if !nodeID.MatchString(n.ID) {
+			return fmt.Errorf("node id %q: use lowercase letters, digits, - and _, starting with a letter or digit", n.ID)
 		}
+		agent := defaultAgent
 		if n.Agent != nil {
 			if err := n.Agent.Check(); err != nil {
 				return fmt.Errorf("node %q: %w", n.ID, err)
+			}
+			agent = *n.Agent
+		}
+		if agent.Vendor == "codex" && n.EnvFile == "" && len(p.Nodes) > 1 {
+			return fmt.Errorf("node %q: a Codex node in a multi-node pipeline needs an env_file (an API key): without one it shares the Codex sign-in with the nodes running beside it", n.ID)
+		}
+		if n.EnvFile != "" {
+			if _, err := os.Stat(ExpandHome(n.EnvFile)); err != nil {
+				return fmt.Errorf("node %q: env_file: %w", n.ID, err)
 			}
 		}
 		if !slices.Contains(builtinPrompts, n.Prompt) {
@@ -726,7 +741,7 @@ func (r Review) check() error {
 		return fmt.Errorf("pipeline %q is not defined", name)
 	}
 	for name, p := range r.Pipelines {
-		if err := p.check(r.MaxConcurrent); err != nil {
+		if err := p.check(r.Agent, r.MaxConcurrent); err != nil {
 			return fmt.Errorf("pipelines[%q]: %w", name, err)
 		}
 		if name == "single" && len(p.Nodes) != 1 { // re-reviews run "single" in one container

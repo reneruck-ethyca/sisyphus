@@ -21,15 +21,16 @@ type Event struct {
 
 // ClaudeResult is the final result line of a Claude Code run.
 type ClaudeResult struct {
-	Subtype   string  `json:"subtype"` // success | error_max_turns | error_during_execution | …
-	IsError   bool    `json:"is_error"`
-	SessionID string  `json:"session_id"`
-	NumTurns  int     `json:"num_turns"`
-	CostUSD   float64 `json:"cost_usd"`
-	Duration  int64   `json:"duration_ms"`
-	Error     string  `json:"error,omitempty"`
-	TokensIn  int     `json:"tokens_in,omitempty"`
-	TokensOut int     `json:"tokens_out,omitempty"`
+	Subtype      string  `json:"subtype"` // success | error_max_turns | error_during_execution | …
+	IsError      bool    `json:"is_error"`
+	SessionID    string  `json:"session_id"`
+	NumTurns     int     `json:"num_turns"`
+	CostUSD      float64 `json:"cost_usd"`
+	Duration     int64   `json:"duration_ms"`
+	Error        string  `json:"error,omitempty"`
+	TokensIn     int     `json:"tokens_in,omitempty"`
+	TokensOut    int     `json:"tokens_out,omitempty"`
+	TokensCached int     `json:"tokens_cached,omitempty"` // of TokensIn, read from the prompt cache (Codex)
 }
 
 const (
@@ -160,6 +161,7 @@ func codexEvent(n int, line string) (normalizedCodex, bool) {
 		} `json:"item"`
 		Usage struct {
 			Input  int `json:"input_tokens"`
+			Cached int `json:"cached_input_tokens"`
 			Output int `json:"output_tokens"`
 		} `json:"usage"`
 		Error struct {
@@ -193,7 +195,7 @@ func codexEvent(n int, line string) (normalizedCodex, bool) {
 		}
 		return normalizedCodex{}, true
 	case "turn.completed":
-		return normalizedCodex{events: []Event{e("result", "", "Codex turn completed", false)}, result: &ClaudeResult{Subtype: "success", TokensIn: m.Usage.Input, TokensOut: m.Usage.Output}}, true
+		return normalizedCodex{events: []Event{e("result", "", "Codex turn completed", false)}, result: &ClaudeResult{Subtype: "success", TokensIn: m.Usage.Input, TokensCached: m.Usage.Cached, TokensOut: m.Usage.Output}}, true
 	case "turn.failed", "error":
 		msg := cmp.Or(m.Error.Message, m.Message, m.Type)
 		return normalizedCodex{events: []Event{e("result", "", msg, true)}, result: &ClaudeResult{Subtype: "error", IsError: true, Error: msg}}, true
@@ -293,6 +295,7 @@ func (w *lineWriter) Flush() {
 func mergeResult(prev, res *ClaudeResult) *ClaudeResult {
 	if prev != nil && res != nil {
 		res.TokensIn += prev.TokensIn
+		res.TokensCached += prev.TokensCached
 		res.TokensOut += prev.TokensOut
 	}
 	return res

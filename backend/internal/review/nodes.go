@@ -255,16 +255,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 		pr.update(n.ID, func(x *NodeRun) {
 			x.Status, x.Error, x.Finished, x.Result, x.Stack = status, msg, time.Now(), res, stack
 			if res != nil {
-				x.Tokens.In, x.Tokens.Out, x.CostUSD = res.TokensIn, res.TokensOut, res.CostUSD
-				if agent.Vendor == "codex" && x.CostUSD == 0 {
-					price, ok := r.cfg.Prices[agent.Model]
-					if !ok {
-						if _, seen := unpricedWarned.LoadOrStore(agent.Model, true); !seen {
-							slog.Warn("no price for Codex model; node cost is 0", "model", agent.Model)
-						}
-					}
-					x.CostUSD = cost(price, res.TokensIn, res.TokensOut)
-				}
+				x.Tokens.In, x.Tokens.Out, x.CostUSD = res.TokensIn, res.TokensOut, nodeCost(r.cfg.Prices, agent, res)
 			}
 		})
 		pr.say(strings.TrimSuffix(n.ID+" "+status+": "+msg, ": "))
@@ -507,6 +498,22 @@ func (r *Reviewer) stillRunning(runID string) bool {
 
 var unpricedWarned sync.Map
 
-func cost(p config.Price, in, out int) float64 {
-	return (float64(in)*p.InputPerM + float64(out)*p.OutputPerM) / 1e6
+// nodeCost is what a node's agent run cost: Claude reports it, Codex is priced from its tokens.
+func nodeCost(prices map[string]config.Price, agent config.Agent, res *ClaudeResult) float64 {
+	if agent.Vendor != "codex" || res.CostUSD != 0 {
+		return res.CostUSD
+	}
+	price, ok := prices[agent.Model]
+	if !ok {
+		if _, seen := unpricedWarned.LoadOrStore(agent.Model, true); !seen {
+			slog.Warn("no price for Codex model; node cost is 0", "model", agent.Model)
+		}
+	}
+	return cost(price, res.TokensIn, res.TokensCached, res.TokensOut)
+}
+
+// cost prices in input tokens, cached of them from the cache, and out output tokens.
+func cost(p config.Price, in, cached, out int) float64 {
+	cachedRate := cmp.Or(p.CachedInputPerM, p.InputPerM)
+	return (float64(in-cached)*p.InputPerM + float64(cached)*cachedRate + float64(out)*p.OutputPerM) / 1e6
 }

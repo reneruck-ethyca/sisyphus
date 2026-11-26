@@ -88,16 +88,38 @@ func TestParseLineTokens(t *testing.T) {
 }
 
 func TestCodexUsageCost(t *testing.T) {
-	line := `{"type":"turn.completed","usage":{"input_tokens":1000000,"output_tokens":500000}}`
+	line := `{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":500000}}`
 	var res *ClaudeResult
 	for range 2 {
 		_, r, _ := parseLine(0, line)
 		res = mergeResult(res, r)
 	}
-	if res.TokensIn != 2000000 || res.TokensOut != 1000000 {
+	if res.TokensIn != 2000000 || res.TokensCached != 800000 || res.TokensOut != 1000000 {
 		t.Fatalf("two turns should sum: %+v", res)
 	}
-	if got := cost(config.Price{InputPerM: 2, OutputPerM: 8}, 1000000, 500000); got != 6.0 {
-		t.Errorf("cost = %v, want 6", got)
+	// 600k uncached at 2, 400k cached at 0.5, 500k out at 8
+	if got := cost(config.Price{InputPerM: 2, CachedInputPerM: 0.5, OutputPerM: 8}, 1000000, 400000, 500000); got != 5.4 {
+		t.Errorf("cost = %v, want 5.4", got)
+	}
+	if got := cost(config.Price{InputPerM: 2, OutputPerM: 8}, 1000000, 400000, 500000); got != 6.0 {
+		t.Errorf("no cached price: cost = %v, want 6 (cached billed as input)", got)
+	}
+}
+
+func TestNodeCost(t *testing.T) {
+	prices := map[string]config.Price{"gpt-x": {InputPerM: 2, CachedInputPerM: 0.5, OutputPerM: 8}}
+	codex := &ClaudeResult{TokensIn: 1000000, TokensCached: 400000, TokensOut: 500000}
+	for name, c := range map[string]struct {
+		agent config.Agent
+		res   *ClaudeResult
+		want  float64
+	}{
+		"claude keeps its own cost": {config.Agent{Vendor: "claude", Model: "opus"}, &ClaudeResult{CostUSD: 1.25, TokensIn: 1000000}, 1.25},
+		"priced codex":              {config.Agent{Vendor: "codex", Model: "gpt-x"}, codex, 5.4},
+		"unpriced codex":            {config.Agent{Vendor: "codex", Model: "gpt-y"}, codex, 0},
+	} {
+		if got := nodeCost(prices, c.agent, c.res); got != c.want {
+			t.Errorf("%s: cost = %v, want %v", name, got, c.want)
+		}
 	}
 }
