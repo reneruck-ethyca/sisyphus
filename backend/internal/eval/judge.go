@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -123,6 +124,7 @@ func readMeta(dir string) (runMeta, Case, error) {
 	c, err := loadCase(m.Case)
 	if err != nil { // moved or deleted: the case as it was run
 		c = m.Gold
+		c.File = m.Case
 	}
 	return m, c, nil
 }
@@ -209,6 +211,7 @@ type Score struct {
 	Recall        float64 // found = 1, partial = ½, weighted must 3, should 2, nice 1
 	MustRecall    float64 // the same over must findings; -1 = the case has none
 	FalsePos, New int
+	Nits          int
 	Verdict       string // the review's event
 	VerdictOK     bool
 	Reproduced    int // findings the review says it reproduced
@@ -266,6 +269,8 @@ func (s *Score) judged(c Case, dir string) error {
 		case "plausible_new":
 			s.New++
 			s.NewFindings = append(s.NewFindings, p.Summary)
+		case "nit":
+			s.Nits++
 		}
 	}
 	return nil
@@ -283,8 +288,14 @@ func scoreRun(dir string) ([]Score, error) {
 	if v, ok := strings.CutPrefix(s.Run, "resynth-"); ok {
 		s.Run, s.Resynth = filepath.Base(filepath.Dir(dir)), v
 	}
-	if err := s.judged(c, dir); err != nil {
+	var run review.Run
+	if b, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
+		_ = json.Unmarshal(b, &run) // ponytail: unreadable = no node usage; the scores still stand
+	}
+	if err := s.judged(c, dir); err != nil && run.Status != review.Failed {
 		return []Score{s}, err
+	} else if err != nil { // a failed run scores nothing, rather than dropping out of its variant's mean
+		s.Recall, s.MustRecall = score(c, Verdict{})
 	}
 	if rf, _ := review.ReadReviewFile(dir); rf != nil {
 		s.Verdict = rf.Event
@@ -297,11 +308,6 @@ func scoreRun(dir string) ([]Score, error) {
 	}
 	s.VerdictOK = s.Verdict == c.Verdict
 	s.Ended, s.Cost, s.Turns, s.Duration, s.Leaked = readLog(filepath.Join(dir, "log"), m.Leaks)
-
-	var run review.Run
-	if b, err := os.ReadFile(filepath.Join(dir, "run.json")); err == nil {
-		_ = json.Unmarshal(b, &run) // ponytail: unreadable = no node usage; the scores still stand
-	}
 	if len(run.Nodes) > 0 {
 		s.Ended, s.Cost, s.Turns, s.Duration = "", 0, 0, 0
 		if run.Claude != nil {
@@ -466,7 +472,7 @@ func Report(out, baseline string) (string, error) {
 		}
 		table.WriteString("\n| node | runs | recall | must | FP/run | cost/run |\n|---|---|---|---|---|---|\n")
 		for _, id := range slices.Sorted(maps.Keys(byNode)) {
-			m := mean(byNode[id])
+			m := mean(byNode[id], nil)
 			fmt.Fprintf(&table, "| %s | %d | %.2f | %s | %.1f | $%.2f |\n", id, m.runs, m.recall, fmtMust(m.must), m.fp, m.cost)
 		}
 	}
@@ -481,43 +487,45 @@ func Report(out, baseline string) (string, error) {
 		}
 	}
 
-	var base *summary
+	var base []Score
 	if baseline != "" {
-		b, _, _, _, err := scoreAll(baseline)
-		if err != nil || len(b) == 0 {
-			return "", fmt.Errorf("baseline %s: no judged runs (%v)", baseline, err)
+		fmt.Fprintf(&table, "\n## Against the baseline (%s)\n\nadopt: must-recall +0.15 or more, FP/run no higher, cost/run at most 4× the baseline's; "+
+			"each side is the mean per case, over the cases both scored.\n\n", baseline)
+		var err error
+		if base, err = baselineScores(baseline); err != nil {
+			fmt.Fprintf(&table, "No comparison: %v\n\n", err)
 		}
-		m := mean(b)
-		base = &m
-		fmt.Fprintf(&table, "\n## Against the baseline (%s)\n\nadopt: must-recall +0.15 or more, FP/run no higher, cost/run at most 4× the baseline's.\n\n", baseline)
 	} else {
 		table.WriteString("\n## Variants\n\n")
 	}
-	table.WriteString("| variant | runs | recall | must | FP/run | cost/run | Δrecall/Δcost | adopt |\n|---|---|---|---|---|---|---|---|\n")
-	row := func(name string, m summary) {
+	table.WriteString("| variant | runs | recall | must | FP/run | nits/run | new/run | cost/run | min/run | Δrecall/Δcost | adopt |\n" +
+		"|---|---|---|---|---|---|---|---|---|---|---|\n")
+	row := func(name string, ss []Score) {
 		delta, adopt := "–", "–"
+		m := mean(ss, nil)
 		if base != nil && name != "baseline" {
-			if d := m.cost - base.cost; d > 0 {
-				delta = fmt.Sprintf("%.2f", (m.recall-base.recall)/d)
+			shared, missing := sharedCases(ss, base)
+			m = mean(ss, shared)
+			b := mean(base, shared)
+			if d := m.cost - b.cost; d > 0 {
+				delta = fmt.Sprintf("%.2f", (m.recall-b.recall)/d)
 			}
-			adopt = "n/a"
-			if m.must >= 0 && base.must >= 0 {
-				adopt = "FAIL"
-				if m.must-base.must >= 0.15-1e-9 && m.fp <= base.fp+1e-9 && m.cost <= 4*base.cost+1e-9 {
-					adopt = "PASS"
-				}
+			adopt = verdictFor(m, b)
+			if missing != "" {
+				adopt += "; not in both: " + missing
 			}
 		}
-		fmt.Fprintf(&table, "| %s | %d | %.2f | %s | %.1f | $%.2f | %s | %s |\n", name, m.runs, m.recall, fmtMust(m.must), m.fp, m.cost, delta, adopt)
+		fmt.Fprintf(&table, "| %s | %d | %.2f | %s | %.1f | %.1f | %.1f | $%.2f | %.0f | %s | %s |\n",
+			name, m.runs, m.recall, fmtMust(m.must), m.fp, m.nits, m.new, m.cost, m.min, delta, adopt)
 	}
 	if base != nil {
-		row("baseline", *base)
+		row("baseline", base)
 	}
 	if len(scores) > 0 {
-		row("end-to-end", mean(scores))
+		row("end-to-end", scores)
 	}
 	for _, d := range slices.Sorted(maps.Keys(byDrop)) {
-		row("resynth "+d, mean(byDrop[d]))
+		row("resynth "+d, byDrop[d])
 	}
 	if notScored != "" {
 		table.WriteString("\n## Not scored\n\n" + notScored)
@@ -525,23 +533,102 @@ func Report(out, baseline string) (string, error) {
 	return table.String(), nil
 }
 
-// summary is the mean of a variant's runs.
-type summary struct {
-	runs                   int
-	recall, must, fp, cost float64 // must -1 = no run had must findings
+// CheckBaseline says why dir can't be a baseline: it has no judged runs.
+func CheckBaseline(dir string) error {
+	_, err := baselineScores(dir)
+	return err
 }
 
-func mean(ss []Score) summary {
-	m := summary{runs: len(ss), must: -1}
-	musts := 0
-	for _, s := range ss {
-		m.recall, m.fp, m.cost = m.recall+s.Recall, m.fp+float64(s.FalsePos), m.cost+s.Cost
-		if s.MustRecall >= 0 {
-			m.must, musts = max(m.must, 0)+s.MustRecall, musts+1
+func baselineScores(dir string) ([]Score, error) {
+	b, _, _, _, err := scoreAll(dir)
+	if err == nil && len(b) == 0 {
+		err = errors.New("no judged runs")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("baseline %s: %w", dir, err)
+	}
+	return b, nil
+}
+
+// sharedCases are the cases both a and b scored, and those only one did.
+func sharedCases(a, b []Score) (shared map[string]bool, missing string) {
+	in := func(ss []Score) map[string]bool {
+		m := map[string]bool{}
+		for _, s := range ss {
+			m[s.Case] = true
+		}
+		return m
+	}
+	ia, ib := in(a), in(b)
+	shared = map[string]bool{}
+	var only []string
+	for c := range ia {
+		if ib[c] {
+			shared[c] = true
+		} else {
+			only = append(only, c)
 		}
 	}
-	if n := float64(len(ss)); n > 0 {
-		m.recall, m.fp, m.cost = m.recall/n, m.fp/n, m.cost/n
+	for c := range ib {
+		if !ia[c] {
+			only = append(only, c)
+		}
+	}
+	slices.Sort(only)
+	return shared, strings.Join(only, " ")
+}
+
+// verdictFor is the adoption verdict for m against the baseline b.
+func verdictFor(m, b summary) string {
+	switch {
+	case m.must < 0 || b.must < 0:
+		return "n/a: no must findings"
+	case m.must-b.must < 0.15-1e-9 || m.fp > b.fp+1e-9:
+		return "FAIL"
+	case b.cost <= 0:
+		return "n/a: baseline cost unknown"
+	case m.cost > 4*b.cost+1e-9:
+		return "FAIL"
+	}
+	return "PASS"
+}
+
+// summary is a variant's mean per case, averaged over its cases.
+type summary struct {
+	runs                                   int
+	recall, must, fp, nits, new, cost, min float64 // must -1 = no case had must findings
+}
+
+// mean is the mean over the cases in only (nil = all) of ss's mean per case,
+// so a case with more scored runs doesn't weigh more.
+func mean(ss []Score, only map[string]bool) summary {
+	byCase := map[string][]Score{}
+	for _, s := range ss {
+		if only == nil || only[s.Case] {
+			byCase[s.Case] = append(byCase[s.Case], s)
+		}
+	}
+	m := summary{must: -1}
+	musts := 0
+	for _, cs := range byCase {
+		var c summary
+		cm, cmn := 0.0, 0
+		for _, s := range cs {
+			c.recall, c.fp, c.nits, c.new, c.cost = c.recall+s.Recall, c.fp+float64(s.FalsePos), c.nits+float64(s.Nits), c.new+float64(s.New), c.cost+s.Cost
+			c.min += s.Duration.Minutes()
+			if s.MustRecall >= 0 {
+				cm, cmn = cm+s.MustRecall, cmn+1
+			}
+		}
+		n := float64(len(cs))
+		m.runs += len(cs)
+		m.recall, m.fp, m.nits, m.new, m.cost, m.min = m.recall+c.recall/n, m.fp+c.fp/n, m.nits+c.nits/n, m.new+c.new/n, m.cost+c.cost/n, m.min+c.min/n
+		if cmn > 0 {
+			m.must, musts = max(m.must, 0)+cm/float64(cmn), musts+1
+		}
+	}
+	if n := float64(len(byCase)); n > 0 {
+		m.recall, m.fp, m.nits, m.new, m.cost, m.min = m.recall/n, m.fp/n, m.nits/n, m.new/n, m.cost/n, m.min/n
 	}
 	if musts > 0 {
 		m.must /= float64(musts)

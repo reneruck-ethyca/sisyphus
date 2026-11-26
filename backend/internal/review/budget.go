@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/reneruck/sisyphus/internal/jsonfile"
 )
 
 // Window is one reading of the subscription's 5-hour rate-limit window: the
@@ -54,11 +57,24 @@ type Budget struct {
 
 func (b Budget) Exhausted() bool { return b.Share > 0 && b.Used >= b.Share-1e-9 }
 
-// Budget is the current window's budget, from the run records.
+// Budget is the current window's budget, from the run records (and BudgetAlso's).
 func (r *Reviewer) Budget() Budget {
+	var also store
+	if r.BudgetAlso != "" {
+		if err := jsonfile.Load(filepath.Join(r.BudgetAlso, "reviews.json"), &also); err != nil {
+			slog.Warn("reading runs for the budget", "dir", r.BudgetAlso, "err", err)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return budget(r.st.Runs, float64(r.cfg.FiveHourPct)/100, time.Now())
+	runs := r.st.Runs
+	if len(also.Runs) > 0 {
+		runs = maps.Clone(runs)
+		for k, v := range also.Runs {
+			runs["also:"+k] = v
+		}
+	}
+	return budget(runs, float64(r.cfg.FiveHourPct)/100, time.Now())
 }
 
 // budget adds up the rises runs saw in the latest window. Sisyphus's use is the

@@ -124,7 +124,12 @@ func (e Runner) Run(ctx context.Context, cases []Case) error {
 	if _, _, err := e.pipeline(""); err != nil {
 		return err
 	}
-	rev, err := review.New(e.Cfg.Review, e.RT, e.Locks, e.Out)
+	if e.Baseline != "" {
+		if err := CheckBaseline(e.Baseline); err != nil {
+			return err
+		}
+	}
+	rev, err := newReviewer(e.Cfg, e.RT, e.Locks, e.Out)
 	if err != nil {
 		return err
 	}
@@ -138,6 +143,16 @@ func (e Runner) Run(ctx context.Context, cases []Case) error {
 		}
 	}
 	return errors.Join(append(errs, Judge(ctx, e.Out, false, e.Baseline))...)
+}
+
+// newReviewer is the eval's own Reviewer, with its state in out. Its budget
+// counts the app's runs too.
+func newReviewer(cfg config.Config, rt container.Runtime, locks *tracker.Locks, out string) (*review.Reviewer, error) {
+	rev, err := review.New(cfg.Review, rt, locks, out)
+	if err == nil && cfg.StateFile != "" {
+		rev.BudgetAlso = filepath.Dir(cfg.StateFile)
+	}
+	return rev, err
 }
 
 // pipeline is the pipeline the runs of repo's cases run.

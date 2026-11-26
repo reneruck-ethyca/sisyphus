@@ -103,3 +103,18 @@ func TestBudgetHoldsReviewsUntilReset(t *testing.T) {
 	}
 	waitFor(t, "start after the window resets", func() bool { return len(f.rt.Started()) == 2 })
 }
+
+// An eval's budget counts the app's runs too, as the app records them.
+func TestBudgetAlso(t *testing.T) {
+	f := newFixture(t, func(c *config.Review) { c.FiveHourPct = 5 })
+	app := t.TempDir()
+	resets := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	os.WriteFile(filepath.Join(app, "reviews.json"), []byte(`{"runs":{"o/r#1":[{"id":"x","usage":[{"resets_at":"`+resets+`","first":0.1,"last":0.2}]}]}}`), 0o644)
+	if f.r.Budget().Exhausted() {
+		t.Fatal("exhausted without the app's runs")
+	}
+	f.r.BudgetAlso = app
+	if b := f.r.Budget(); !b.Exhausted() {
+		t.Fatalf("budget = %+v, want the app's 0.1 counted", b)
+	}
+}

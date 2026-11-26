@@ -168,7 +168,10 @@ type Reviewer struct {
 	dir   string // reviews.json and runs/ live here
 
 	GitHub GitHub // host-side GitHub access: discussion files, posting; nil = neither
-	host   Host   // see SetHost
+	// BudgetAlso is another Reviewer's dir (the app's, for an eval) whose runs
+	// count against the 5-hour budget too, read fresh each time ("" = none).
+	BudgetAlso string
+	host       Host // see SetHost
 
 	wg          sync.WaitGroup // goroutines Run and Reattach start; Wait for them after ctx ends
 	mu          sync.Mutex

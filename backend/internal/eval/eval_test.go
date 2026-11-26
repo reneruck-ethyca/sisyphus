@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -86,11 +87,19 @@ func TestReadLog(t *testing.T) {
 // end-to-end verdict (gold "a" found or not), and files (path -> body).
 func writeRun(t *testing.T, dir string, found bool, files map[string]string) {
 	t.Helper()
-	c := Case{File: "/gone/c1.json", Verdict: "COMMENT", Findings: []Finding{{ID: "a", Weight: "must"}}}
+	writeCaseRun(t, dir, "c1.json", found, files)
+}
+
+func writeCaseRun(t *testing.T, dir, caseName string, found bool, files map[string]string) {
+	t.Helper()
+	c := Case{File: "/gone/" + caseName, Verdict: "COMMENT", Findings: []Finding{{ID: "a", Weight: "must"}}}
 	meta, _ := json.Marshal(runMeta{Case: c.File, Gold: c, Leaks: []string{"abcdef0123456789aaaa"}})
 	all := map[string]string{"eval.json": string(meta), "judge.json": verdict(found)}
 	for k, v := range files {
 		all[k] = v
+		if v == "" {
+			delete(all, k)
+		}
 	}
 	for name, body := range all {
 		p := filepath.Join(dir, name)
@@ -106,7 +115,7 @@ func verdict(found bool) string {
 	if found {
 		match = "found"
 	}
-	return `{"gold":[{"id":"a","match":"` + match + `","quote":""}],"produced":[{"summary":"x","label":"false_positive","gold_id":""}]}`
+	return `{"gold":[{"id":"a","match":"` + match + `","quote":""}],"produced":[{"summary":"x","label":"false_positive","gold_id":""},{"summary":"y","label":"nit","gold_id":""}]}`
 }
 
 func TestScorePerNode(t *testing.T) {
@@ -172,7 +181,7 @@ func TestReportTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"| case | run | recall |", "## Per node", "| claude-adv |", "## Resynth", "| codex-adv |", "## Against the baseline",
-		"| variant | runs | recall | must | FP/run | cost/run | Δrecall/Δcost | adopt |"} {
+		"| variant | runs | recall | must | FP/run | nits/run | new/run | cost/run | min/run | Δrecall/Δcost | adopt |"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("report lacks %q:\n%s", want, report)
 		}
@@ -190,7 +199,7 @@ func TestReportTables(t *testing.T) {
 		t.Errorf("baseline: %s", l)
 	}
 	// must 0 → 1, FP 1 → 1, cost $1 → $3: adopt.
-	if l := line("| end-to-end |"); !strings.Contains(l, "| 1.00 | 1.00 | 1.0 | $3.00 | 0.50 | PASS |") {
+	if l := line("| end-to-end |"); !strings.Contains(l, "| 1.00 | 1.00 | 1.0 | 1.0 | 0.0 | $3.00 | 0 | 0.50 | PASS |") {
 		t.Errorf("end-to-end: %s", l)
 	}
 	if l := line("| resynth codex-adv |"); !strings.HasSuffix(l, "FAIL |") {
@@ -234,5 +243,66 @@ func TestRunnerWaitsBudget(t *testing.T) {
 	}
 	if n := len(rt.Started()); n != 1 {
 		t.Fatalf("started %d", n)
+	}
+}
+
+// Both sides of the verdict are means over the cases both scored: a failed run
+// on a hard case counts as nothing found rather than leaving the variant's
+// mean, and a case only one side has is named, not averaged in.
+func TestAdoptionOverSharedCases(t *testing.T) {
+	out, base := t.TempDir(), t.TempDir()
+	cost := `{"type":"result","subtype":"success","total_cost_usd":1}` + "\n"
+	writeCaseRun(t, filepath.Join(base, "easy", "r1"), "easy.json", true, map[string]string{"log": cost})
+	writeCaseRun(t, filepath.Join(base, "hard", "r1"), "hard.json", false, map[string]string{"log": cost})
+	writeCaseRun(t, filepath.Join(out, "easy", "r1"), "easy.json", true, map[string]string{"log": cost})
+	writeCaseRun(t, filepath.Join(out, "hard", "r1"), "hard.json", false, map[string]string{"judge.json": "", "run.json": `{"status":"failed"}`})
+	writeCaseRun(t, filepath.Join(out, "extra", "r1"), "extra.json", true, map[string]string{"log": cost})
+	report, err := Report(out, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l string
+	for _, x := range strings.Split(report, "\n") {
+		if strings.HasPrefix(x, "| end-to-end |") {
+			l = x
+		}
+	}
+	// Over easy and hard: must 0.5 against 0.5. Dropping the failed run (or
+	// counting extra) would make it 1.0: a PASS.
+	if !strings.Contains(l, "| 0.50 |") || !strings.Contains(l, "FAIL; not in both: extra.json |") {
+		t.Errorf("end-to-end: %s\n%s", l, report)
+	}
+	if strings.Contains(report, "hard.json: not judged") {
+		t.Errorf("failed run left out:\n%s", report)
+	}
+}
+
+func TestBaselineProblems(t *testing.T) {
+	out := t.TempDir()
+	writeRun(t, filepath.Join(out, "r1"), true, map[string]string{"log": `{"type":"result","subtype":"success","total_cost_usd":1}` + "\n"})
+	if err := CheckBaseline(t.TempDir()); err == nil {
+		t.Error("an empty baseline passes the check")
+	}
+	report, err := Report(out, filepath.Join(out, "nope"))
+	if err != nil || !strings.Contains(report, "No comparison: baseline") || !strings.Contains(report, "| end-to-end |") {
+		t.Errorf("report with a bad baseline (err %v):\n%s", err, report)
+	}
+	free := t.TempDir()
+	writeRun(t, filepath.Join(free, "r1"), false, nil) // no cost in its log
+	report, _ = Report(out, free)
+	if !strings.Contains(report, "n/a: baseline cost unknown") {
+		t.Errorf("baseline cost 0:\n%s", report)
+	}
+}
+
+// Bad arguments fail before anything runs.
+func TestFailsEarly(t *testing.T) {
+	rt := &container.Fake{}
+	err := Runner{RT: rt, Out: t.TempDir(), Baseline: t.TempDir()}.Run(context.Background(), []Case{{PR: "o/r#1"}})
+	if err == nil || !strings.Contains(err.Error(), "baseline") || len(rt.Started()) != 0 {
+		t.Errorf("empty baseline: %v", err)
+	}
+	if err := Resynth(context.Background(), rt, config.Config{}, t.TempDir(), []string{""}); !errors.Is(err, ErrResynthArgs) {
+		t.Errorf("no -drop: %v", err)
 	}
 }

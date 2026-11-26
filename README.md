@@ -309,8 +309,9 @@ compare two, run the same cases with each and compare the reports. `-pipeline <n
 `review.pipelines` entry the runs use (default: each repo's, as for a first review). A multi-node
 pipeline runs each node in its own container, as a review does; its node stacks run under `ev-<n>-<node>`,
 not the app's ids. Before each run the eval waits while `review.five_hour_percent` of the 5-hour
-window is used, counting its own runs (kept in `reviews.json` in the runs dir), not the app's: run
-evals while the app is idle. Keep cases out of this repo (it's public); the default spot is
+window is used, counting its own runs (kept in `reviews.json` in the runs dir) and the app's, as the
+app has recorded them so far. The app doesn't count the eval's, so a busy app and an eval together
+can still go past the share. Keep cases out of this repo (it's public); the default spot is
 `~/.config/sisyphus/eval/cases/`.
 
 For a pipeline run the judge also scores each reviewer node's `findings.json` (as review text, into
@@ -325,11 +326,14 @@ of the other reviewers, told the dropped ones are missing. Each variant lands in
 the report's **resynth** table; its cost is the kept reviewers' plus the new review node's. A variant
 already there is kept.
 
-`-eval-baseline <runs dir>` (with `-eval`, `-judge` or `-eval-resynth`) adds a table with one line per
-variant (the baseline, the runs end to end, each resynth): recall, must-recall, false positives per run,
-cost per run, Δrecall/Δcost against the baseline, and the adoption verdict: PASS when must-recall is
-up by 0.15 or more, false positives per run are no higher, and cost per run is at most 4× the
-baseline's. For example, baseline `single` against `panel`:
+`-eval-baseline <runs dir>` (with `-eval`, `-judge` or `-eval-resynth`; checked before anything runs)
+adds a table with one line per variant (the baseline, the runs end to end, each resynth): recall,
+must-recall, false positives, nits and plausible-new findings per run, cost and minutes per run,
+Δrecall/Δcost against the baseline, and the adoption verdict: PASS when must-recall is up by 0.15 or
+more, false positives per run are no higher, and cost per run is at most 4× the baseline's (n/a when
+the baseline has no cost). Each side is the mean per case, averaged over the cases both scored; cases
+only one side has are named next to the verdict. A run recorded as failed counts as finding nothing.
+For example, baseline `single` against `panel`:
 
 ```sh
 bin/sisyphus -eval ~/.config/sisyphus/eval/cases -eval-reps 2 -pipeline single -eval-out ~/evals/single

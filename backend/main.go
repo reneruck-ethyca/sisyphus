@@ -72,6 +72,11 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	gh := github.NewAPI(api.ClientOptions{})
+	if *evalBaseline != "" {
+		if err := eval.CheckBaseline(*evalBaseline); err != nil {
+			fatal(err)
+		}
+	}
 	if *judge {
 		if *evalOut == "" {
 			fatal(errors.New("-judge needs -eval-out"))
@@ -85,6 +90,9 @@ func main() {
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		err := eval.Resynth(ctx, container.Docker{}, cfg, *resynth, strings.Split(*drop, ","))
+		if errors.Is(err, eval.ErrResynthArgs) {
+			fatal(err)
+		}
 		if err := errors.Join(err, eval.Judge(ctx, *resynth, false, *evalBaseline)); err != nil {
 			fatal(err)
 		}
