@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,5 +172,25 @@ func TestTLMWaitRidesOutAnOutage(t *testing.T) {
 	code, _, stderr := tlm(t, "wait", "x", "--addr="+addr)
 	if code != 1 || !strings.Contains(stderr, "trying again") || !strings.Contains(stderr, "is sisyphus running?") {
 		t.Errorf("wait = %d %q", code, stderr)
+	}
+}
+
+func TestTLMResumeSendsInstructions(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, r.URL.Path+" "+string(b))
+		w.Write([]byte(`{"state":"pr-open"}`))
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	addr := "--addr=" + u.Host
+	if code, out, stderr := tlm(t, "resume", "h1", addr, "--instructions", "keep both"); code != 0 || out != "pr-open" {
+		t.Fatalf("resume = %d %q %q", code, out, stderr)
+	}
+	tlm(t, "resume", "h1", addr)
+	want := []string{`/api/handoffs/h1/resume {"instructions":"keep both"}`, "/api/handoffs/h1/resume "}
+	if !slices.Equal(got, want) {
+		t.Errorf("requests = %q", got)
 	}
 }

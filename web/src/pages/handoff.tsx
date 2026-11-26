@@ -30,6 +30,8 @@ export function HandoffMain({ v }: { v: HandoffView }) {
           {v.state === "needs-human" && <p class="muted">Resume hands it back to TLM, which re-reads the PR from the start on its next tick.
             It doesn't fix the problem above: deal with that first{v.worktree && <> (worktree <code>{v.worktree}</code>)</>}, or it lands back here.</p>}
           <div class="actions"><Actions v={v} /></div>
+          {v.state === "needs-human" && <ResumeWithInstructions key={v.id} v={v} />}
+          {v.instructions && v.state !== "needs-human" && <p class="muted">Instructions for the next agent run: {v.instructions}</p>}
         </>}
       </div>
 
@@ -197,4 +199,27 @@ function DirtyPanel({ v, d }: { v: HandoffView; d: Dirty }) {
       <div class="dirty-f"><DirtyLinks v={v} /></div>
     </div>
   </>;
+}
+
+// ResumeWithInstructions resumes with a one-off instruction for the next agent run; for a conflict it also lets
+// the agent resolve protected files (migrations, lockfiles) in that conflict.
+function ResumeWithInstructions({ v }: { v: HandoffView }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    try {
+      await post(`/api/handoffs/${encodeURIComponent(v.id)}/resume`, { instructions: text });
+    } catch (e) {
+      alert((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div class="instructions">
+    <label for="resume-instructions" class="muted">Or tell the next agent run how to deal with it (a conflict agent may then resolve protected files in the conflict):</label>
+    <textarea id="resume-instructions" rows={3} value={text} placeholder="e.g. keep both migrations and chain ours after theirs"
+      onInput={(e) => setText(e.currentTarget.value)} />
+    <div class="actions"><button class="btn small" type="button" disabled={busy || !text.trim()} onClick={send}>Resume with instructions</button></div>
+  </div>;
 }

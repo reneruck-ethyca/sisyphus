@@ -166,6 +166,8 @@ aside .rail .base svg { background: var(--side); }
 .pagehead { display: flex; flex-direction: column; gap: 8px; }
 .meta-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--muted); font-size: 13px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+.instructions { margin-top: 12px; display: grid; gap: 6px; max-width: 70ch; }
+.instructions textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .review-body { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
 .clamp { max-height: 15em; overflow: hidden; mask-image: linear-gradient(#000 70%, transparent); }
 

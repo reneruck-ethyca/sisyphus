@@ -26,7 +26,8 @@ const tlmUsage = `usage: tlm handoff --base <branch> [--worktree dir] [--title t
                    [--max-fix-rounds n] [--stack-parent id|branch] [--requester who]
        tlm status <id> [--json]
        tlm wait <id> [--until merged|needs-human|closed|<state>[,…]]
-       tlm resume <id>   hand a needs-human handoff back to TLM once a person dealt with it
+       tlm resume <id> [--instructions TEXT]
+                         hand a needs-human handoff back to TLM, optionally with instructions for its next agent run
        tlm cancel <id>   TLM stops managing the handoff (GitHub is left as it is)
        tlm install       put tlm on your PATH and offer the agent skill to the agents found (asks first)
        tlm install-skill [--for claude,codex]   install or update the handing-off-to-tlm agent skill`
@@ -215,12 +216,20 @@ func tlmStatus(args []string, stdout, stderr io.Writer) error {
 // tlmAct is `tlm resume|cancel <id>`: a POST that prints the handoff's new state.
 func tlmAct(verb string, args []string, stdout, stderr io.Writer) error {
 	fs, addr := tlmFlags(verb, stderr)
+	var instructions *string
+	if verb == "resume" {
+		instructions = fs.String("instructions", "", "what the next agent run should do (lets a conflict agent resolve protected files in the conflict)")
+	}
 	id, err := idArg(fs, args)
 	if err != nil {
 		return err
 	}
+	var body []byte
+	if instructions != nil && *instructions != "" {
+		body, _ = json.Marshal(map[string]string{"instructions": *instructions})
+	}
 	var h lastmile.Handoff
-	if err := call(http.MethodPost, apiBase(*addr)+"/api/handoffs/"+id+"/"+verb, nil, &h); err != nil {
+	if err := call(http.MethodPost, apiBase(*addr)+"/api/handoffs/"+id+"/"+verb, body, &h); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintln(stdout, cmp.Or(h.State, "?"))

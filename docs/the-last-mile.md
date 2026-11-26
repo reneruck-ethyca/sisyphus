@@ -182,6 +182,13 @@ Keep sisyphus's model (the container never touches `.git`) and add a controlled 
   - a diff-size cap
   - the repo's fast lint and tests (optional)
   - commit messages generated from the agent's summary, with a `TLM:` prefix
+- **Resume with instructions.** A person resuming a needs-human handoff can add a one-off instruction
+  (`tlm resume <id> --instructions …`, or the box under Resume). The next run that calls an agent gets it in
+  its prompt under "Instructions from the PR owner" (every agent call of that run, e.g. each stop of one
+  rebase) and uses it up; the timeline keeps the text. A run without an agent call, like a clean rebase,
+  leaves it for the next one. While a conflict run carries instructions, protected files in that conflict
+  (a migration, a lockfile) go to the conflict agent instead of escalating, and the resolution check accepts
+  its edits to them; a protected file outside the conflict is still refused.
 - **Gitignored files are the agent's only from setup on.** The container runs the repo's setup
   (`uv sync`, `npm install`, …) before the agent, and those installs write ignored files into the
   worktree (npm workspaces' nested `node_modules`). The host snapshots ignored files once setup has
@@ -838,3 +845,8 @@ None right now.
   branch forever. TLM now takes GitHub's base once the branch has caught up with it (behind 0), logged as a
   `retarget` event; not before, since drift's fork-point needs the old base's name to replay only the branch's own
   commits. The sidebar shows GitHub's base straight away.
+- **2026-11-26:** §5: resume with instructions. A rebase conflict in a protected path (fidesplus#7770's migration)
+  always came back to a person, who could only fix the branch by hand or resume with nothing new to say. A
+  one-off instruction on Resume now reaches the next agent run, and for a conflict lets the agent resolve the
+  protected files in it. Considered and dropped: a PR comment (the conflict agent doesn't read them, and the
+  notes would sit in front of reviewers), and handing the PR back to the session that handed it off.

@@ -63,7 +63,7 @@ export type Handoff = {
   autonomy: { fix_ci: boolean; address_reviews: boolean; merge: string };
   max_fix_rounds: number; fix_rounds?: Record<string, number>;
   merge_requested?: boolean; rebase_asked?: string; auto_merge_set?: boolean; queue_kicks?: number; enqueued_at?: string;
-  state: string; prev_state?: string; reason?: string; error?: string; warning?: string;
+  state: string; prev_state?: string; reason?: string; instructions?: string; error?: string; warning?: string;
   pr_number?: number; pr_url?: string; parent_pr?: number; stack_number?: number;
   events?: HandoffEvent[]; snapshot?: Snapshot; dirty?: Dirty;
   created: string; updated: string;

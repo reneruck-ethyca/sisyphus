@@ -337,7 +337,8 @@ checks count as flakes: they are re-run within `lastmile.flake_reruns` before an
 dashboard shows who approved the PR next to its state, and in the needs-human notice.
 `tlm resume <id>` (or the button on the Last mile page, `POST /api/handoffs/{id}/resume`) hands it back to TLM:
 the label goes, the round counter of the trigger that escalated starts again, and the handoff is re-read from
-`pr-open`. `tlm cancel <id>` (`POST /api/handoffs/{id}/cancel`) ends the handoff as `cancelled`, freeing the
+`pr-open`. `--instructions "…"` (body `{"instructions": "…"}`, or the box under Resume) passes a one-off
+instruction to the next agent run; for a rebase conflict it also lets the agent resolve protected files in it. `tlm cancel <id>` (`POST /api/handoffs/{id}/cancel`) ends the handoff as `cancelled`, freeing the
 branch and leaving GitHub as it is.
 A restart after a crash between push and PR creation adopts the open PR instead of opening a second.
 
@@ -468,7 +469,7 @@ tlm handoff --worktree <dir> --base dev --title "…" --body-file pr.md --jira E
   --agent claude:opus:medium --max-fix-rounds 5 --stack-parent <id|branch> --requester <who>
 tlm status <id> [--json]
 tlm wait <id> [--until merged|needs-human|closed|<state>[,…]]
-tlm resume <id>
+tlm resume <id> [--instructions TEXT]
 tlm cancel <id>
 tlm install
 tlm install-skill [--for claude,codex]

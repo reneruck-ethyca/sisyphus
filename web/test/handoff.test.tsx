@@ -26,3 +26,22 @@ it("starts the dirty panel over when the worktree changes", () => {
   expect(el.querySelector<HTMLTextAreaElement>("#dirty-msg")!.value).toBe("Suggested");
   expect(el.querySelector<HTMLInputElement>('input[aria-label="Commit b.go"]')!.checked).toBe(true);
 });
+
+it("resumes with the instructions typed for the next agent run", async () => {
+  const el = document.createElement("div");
+  const v = { ...view("", ""), dirty: undefined, dirty_hash: undefined, reason: "rebase conflict: x.py (a protected path is in conflict)" };
+  render(<LastMile status={status(v)} id="h1" />, el);
+  const send = [...el.querySelectorAll("button")].find((b) => b.textContent === "Resume with instructions")!;
+  expect(send.disabled).toBe(true);
+  const box = el.querySelector<HTMLTextAreaElement>("#resume-instructions")!;
+  box.value = "keep both migrations";
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((r) => setTimeout(r));
+  expect(send.disabled).toBe(false);
+  send.click();
+  await vi.waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).endsWith("/resume"))).toBe(true));
+  const fetchMock = vi.mocked(fetch);
+  const [url, init] = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/resume"))!;
+  expect(String(url)).toContain("/api/handoffs/h1/resume");
+  expect(init?.body).toBe(JSON.stringify({ instructions: "keep both migrations" }));
+});
