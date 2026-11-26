@@ -412,7 +412,13 @@ func TestResumeAndCancel(t *testing.T) {
 	m.running.put(id, &agentRun{trigger: "dirty"}) // the dirty agent, which reports back to needs-human
 	invalidWith(t, func() error { _, err := m.Resume(context.Background(), id, ""); return err }(), "agent is running")
 	m.running.drop(id)
-	got, err := m.Resume(context.Background(), id, "")
+	if _, err := m.Resume(context.Background(), id, strings.Repeat("x", maxAgentTask+1)); err == nil {
+		t.Error("oversized instructions accepted")
+	}
+	got, err := m.Resume(context.Background(), id, "a flake")
+	if got.ConflictUnlock || got.Instructions != "a flake" {
+		t.Errorf("CI escalation: unlock %v, instructions %q", got.ConflictUnlock, got.Instructions)
+	}
 	if err != nil || got.State != StatePROpen || got.Reason != "" || got.FixRounds["ci"] != 0 || len(got.FixedFailures) != 0 || got.PrevState != "" {
 		t.Fatalf("resume = %+v, %v", got, err)
 	}

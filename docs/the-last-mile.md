@@ -185,10 +185,13 @@ Keep sisyphus's model (the container never touches `.git`) and add a controlled 
 - **Resume with instructions.** A person resuming a needs-human handoff can add a one-off instruction
   (`tlm resume <id> --instructions …`, or the box under Resume). The next run that calls an agent gets it in
   its prompt under "Instructions from the PR owner" (every agent call of that run, e.g. each stop of one
-  rebase) and uses it up; the timeline keeps the text. A run without an agent call, like a clean rebase,
-  leaves it for the next one. While a conflict run carries instructions, protected files in that conflict
-  (a migration, a lockfile) go to the conflict agent instead of escalating, and the resolution check accepts
-  its edits to them; a protected file outside the conflict is still refused.
+  rebase) and uses it up once the agent has run; the timeline keeps the text. A run without an agent call,
+  like a clean rebase, or one whose container failed, leaves it for the next one. The text goes in through the
+  templates, right before the rules, never spliced into the rendered prompt (PR text can hold a "## Rules"
+  line too), and is capped at 4000 bytes. Instructions given on a conflict escalation also let the conflict
+  agent resolve migrations and lockfiles in the conflict, and the resolution check accepts its edits to them.
+  Workflows and hook configs stay refused (the host and the user's next commit would run them), as does any
+  protected file outside the conflict, and instructions given for a CI or review escalation unlock nothing.
 - **Gitignored files are the agent's only from setup on.** The container runs the repo's setup
   (`uv sync`, `npm install`, …) before the agent, and those installs write ignored files into the
   worktree (npm workspaces' nested `node_modules`). The host snapshots ignored files once setup has

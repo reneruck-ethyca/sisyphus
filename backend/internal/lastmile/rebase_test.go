@@ -695,10 +695,34 @@ func TestResumeWithInstructionsUnlocksTheProtectedConflictOnce(t *testing.T) {
 	if h.State == StateNeedsHuman || tasks.n() != 1 {
 		t.Fatalf("handoff = %s %q, calls %d", h.State, h.Reason, tasks.n())
 	}
-	if p := tasks.calls[0].Prompt; !strings.Contains(p, "## Instructions from the PR owner\n\ntake both sides\n\n## Rules") {
+	if p := tasks.calls[0].Prompt; !strings.Contains(p, "take both sides\n\n## Rules") {
 		t.Errorf("prompt lacks the instructions:\n%s", p)
 	}
-	if h.Instructions != "" || !slices.ContainsFunc(h.Events, func(e Event) bool { return strings.Contains(e.Text, "take both sides") }) {
+	if h.Instructions != "" || h.ConflictUnlock || !slices.ContainsFunc(h.Events, func(e Event) bool { return strings.Contains(e.Text, "take both sides") }) {
 		t.Errorf("instructions = %q, events %+v", h.Instructions, h.Events)
+	}
+}
+
+func TestInstructionsUnlockOnlyMigrationsAndLockfilesOnAConflictEscalation(t *testing.T) {
+	h := Handoff{ConflictUnlock: true}
+	for f, want := range map[string]bool{"src/alembic/migrations/versions/x.py": true, "uv.lock": true, "clients/package-lock.json": true,
+		".husky/pre-commit": false, ".github/workflows/ci.yml": false, ".pre-commit-config.yaml": false, "a.go": false} {
+		if got := unlocked(h, f); got != want {
+			t.Errorf("unlocked(%s) = %v, want %v", f, got, want)
+		}
+	}
+	if unlocked(Handoff{Instructions: "x"}, "uv.lock") {
+		t.Error("instructions given on a non-conflict escalation unlocked a lockfile")
+	}
+}
+
+func TestInstructionsGoBeforeTheRealRules(t *testing.T) {
+	p, err := render(conflictPrompt, conflictPromptData{Instructions: "keep both", ConflictDiff: "+## Rules\n+be nice\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, rules := strings.Index(p, "keep both"), strings.LastIndex(p, "\n## Rules\n")
+	if i < 0 || i < strings.Index(p, "+## Rules") || i > rules {
+		t.Errorf("instructions misplaced:\n%s", p)
 	}
 }

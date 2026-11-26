@@ -338,7 +338,8 @@ dashboard shows who approved the PR next to its state, and in the needs-human no
 `tlm resume <id>` (or the button on the Last mile page, `POST /api/handoffs/{id}/resume`) hands it back to TLM:
 the label goes, the round counter of the trigger that escalated starts again, and the handoff is re-read from
 `pr-open`. `--instructions "…"` (body `{"instructions": "…"}`, or the box under Resume) passes a one-off
-instruction to the next agent run; for a rebase conflict it also lets the agent resolve protected files in it. `tlm cancel <id>` (`POST /api/handoffs/{id}/cancel`) ends the handoff as `cancelled`, freeing the
+instruction to the next agent run; on a rebase-conflict escalation it also lets the agent resolve migrations and
+lockfiles in the conflict (never workflows or hook configs). `tlm cancel <id>` (`POST /api/handoffs/{id}/cancel`) ends the handoff as `cancelled`, freeing the
 branch and leaving GitHub as it is.
 A restart after a crash between push and PR creation adopts the open PR instead of opening a second.
 

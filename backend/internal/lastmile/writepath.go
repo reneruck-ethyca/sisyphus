@@ -24,10 +24,20 @@ import (
 // denied are the paths an agent never changes unless lastmile.allow_paths exempts
 // them. Git hook configs are here too: hooks are off for TLM's commits, but the
 // user's next commit in the worktree would run what the agent wrote.
-var denied = []string{
-	".github/workflows/**", "**/migrations/**",
-	"**/uv.lock", "**/poetry.lock", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/go.sum",
+var denied = append([]string{
+	".github/workflows/**",
 	".husky/**", ".pre-commit-config.yaml", ".githooks/**", "lefthook.yml", ".lefthook.yml",
+}, unlockable...)
+
+// unlockable are the protected paths a person's instructions on a conflict escalation open
+// to the conflict agent, for the files in conflict. Workflows and hook configs never are:
+// the host and the user's next commit would run what the agent wrote.
+var unlockable = []string{"**/migrations/**",
+	"**/uv.lock", "**/poetry.lock", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/go.sum"}
+
+// unlocked says whether f is protected but opened to an instructed conflict run.
+func unlocked(h Handoff, f string) bool {
+	return h.ConflictUnlock && slices.ContainsFunc(unlockable, func(g string) bool { return config.GlobMatch(g, path.Clean(filepath.ToSlash(f))) })
 }
 
 func (m *Manager) protected(p string) bool {

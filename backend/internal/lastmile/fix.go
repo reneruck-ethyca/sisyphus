@@ -94,11 +94,11 @@ type outcome struct {
 // agentRun is an agent run in flight for a handoff, or, once finished, what it
 // found for the next tick to apply.
 type agentRun struct {
-	cancel  context.CancelFunc
+	cancel     context.CancelFunc
 	trigger    string // Trigger*
 	instructed bool   // an agent got the handoff's instructions: they are used up
-	started time.Time
-	done    bool
+	started    time.Time
+	done       bool
 	outcome
 }
 
@@ -207,7 +207,7 @@ func (m *Manager) markRun(id string, r *RunMark) {
 func (m *Manager) agentFinished(ctx context.Context, h *Handoff, a agentRun) {
 	h.Run = nil
 	if a.instructed {
-		h.Instructions = ""
+		h.Instructions, h.ConflictUnlock = "", false
 	}
 	a.fx.apply(h)
 	if a.trigger == TriggerDirty {
@@ -363,10 +363,6 @@ func (m *Manager) runAgent(ctx context.Context, h Handoff, j agentJob, apply fun
 	if err != nil {
 		return j.kind + " prompt: " + err.Error()
 	}
-	if h.Instructions != "" {
-		prompt = strings.Replace(prompt, "## Rules", "## Instructions from the PR owner\n\n"+h.Instructions+"\n\n## Rules", 1)
-		m.running.instructed(h.ID)
-	}
 	before, err := ignoredFiles(ctx, h.Worktree, h.Untracked...)
 	if err != nil {
 		return "listing ignored files: " + err.Error()
@@ -405,6 +401,9 @@ func (m *Manager) runAgent(ctx context.Context, h Handoff, j agentJob, apply fun
 	if err != nil {
 		slog.Warn("lastmile agent failed", "kind", j.kind, "id", h.ID, "err", err)
 		return j.kind + " failed: " + err.Error()
+	}
+	if h.Instructions != "" { // the agent ran with them: they are used up
+		m.running.instructed(h.ID)
 	}
 	return apply(res.Result, before)
 }
@@ -515,7 +514,7 @@ func (m *Manager) fixCI(ctx context.Context, h Handoff, s Snapshot) outcome {
 	failJSON, _ := json.MarshalIndent(s.Failures, "", "  ")
 	reason := m.runAgent(ctx, h, agentJob{kind: "fix agent", head: s.Head, base: s.Base,
 		build: func(diff string, truncated bool) (string, map[string]string, error) {
-			prompt, err := render(fixPrompt, fixPromptData{PR: h.PRNumber, Notes: m.cfg.Review.Repos[h.Repo].Notes, Title: h.Title, Body: h.Body, Branch: h.Branch, Base: s.Base, Failures: s.Failures,
+			prompt, err := render(fixPrompt, fixPromptData{PR: h.PRNumber, Notes: m.cfg.Review.Repos[h.Repo].Notes, Instructions: h.Instructions, Title: h.Title, Body: h.Body, Branch: h.Branch, Base: s.Base, Failures: s.Failures,
 				Snapshot: string(snapJSON), Diff: diff, DiffTruncated: truncated})
 			return prompt, map[string]string{"snapshot.json": string(snapJSON), "failures.json": string(failJSON)}, err
 		}},
@@ -572,7 +571,7 @@ func (m *Manager) queueAgent(ctx context.Context, h Handoff, s Snapshot, removal
 	snapJSON, _ := json.MarshalIndent(s, "", "  ")
 	reason := m.runAgent(ctx, h, agentJob{kind: "queue agent", head: s.Head, base: s.Base,
 		build: func(diff string, truncated bool) (string, map[string]string, error) {
-			prompt, err := render(queuePrompt, queuePromptData{PR: h.PRNumber, Notes: m.cfg.Review.Repos[h.Repo].Notes, Title: h.Title, Body: h.Body, Branch: h.Branch, Base: s.Base,
+			prompt, err := render(queuePrompt, queuePromptData{PR: h.PRNumber, Notes: m.cfg.Review.Repos[h.Repo].Notes, Instructions: h.Instructions, Title: h.Title, Body: h.Body, Branch: h.Branch, Base: s.Base,
 				Removal: removal, Snapshot: string(snapJSON), Diff: diff, DiffTruncated: truncated})
 			return prompt, map[string]string{"snapshot.json": string(snapJSON)}, err
 		}},

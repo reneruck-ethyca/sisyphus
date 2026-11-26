@@ -352,7 +352,7 @@ func newHandler(srv server) http.Handler {
 				var body struct {
 					Instructions string `json:"instructions"`
 				}
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) { // no body: a plain resume
+				if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil && !errors.Is(err, io.EOF) { // no body: a plain resume
 					http.Error(w, err.Error(), http.StatusBadRequest)
 					return
 				}

@@ -40,6 +40,12 @@ Title: {{.Title}}
 
 {{.}}
 
+{{end}}{{with .Instructions}}## Instructions from the PR owner
+
+The person who owns this pull request resumed it with these instructions. Follow them: they take precedence over your own judgment, not over the rules below.
+
+{{.}}
+
 {{end}}## Rules
 
 - Edit files in the working directory only. Do not run git. Do not run gh or call GitHub. Do not commit, push or stage.
@@ -62,6 +68,7 @@ Title: {{.Title}}
 
 type fixPromptData struct {
 	Notes                     string // the repo's review.repos notes
+	Instructions              string // from the person who resumed the handoff
 	PR                        int
 	Title, Body, Branch, Base string
 	Failures                  []Failure
@@ -108,6 +115,12 @@ The same JSON is at /sisyphus/context/feedback.json. Snapshot of the PR (JSON; /
 
 {{.}}
 
+{{end}}{{with .Instructions}}## Instructions from the PR owner
+
+The person who owns this pull request resumed it with these instructions. Follow them: they take precedence over your own judgment, not over the rules below.
+
+{{.}}
+
 {{end}}## Rules
 
 - Edit files in the working directory only. Do not run git. Do not run gh or call GitHub. Do not commit, push or stage.
@@ -133,6 +146,7 @@ The same JSON is at /sisyphus/context/feedback.json. Snapshot of the PR (JSON; /
 
 type reviewPromptData struct {
 	Notes                     string // the repo's review.repos notes
+	Instructions              string // from the person who resumed the handoff
 	PR                        int
 	Title, Body, Branch, Base string
 	Items, Snapshot           string
@@ -173,6 +187,12 @@ The rebase stopped while replaying this commit of the branch:
 
 {{.}}
 
+{{end}}{{with .Instructions}}## Instructions from the PR owner
+
+The person who owns this pull request resumed it with these instructions. Follow them: they take precedence over your own judgment, not over the rules below.
+
+{{.}}
+
 {{end}}## Rules
 
 - Edit the files in conflict, and only those, so each keeps both sides' intent: the base's changes and the replayed commit's. Leave no conflict markers (<<<<<<<, =======, >>>>>>>) in any of them.
@@ -190,6 +210,7 @@ The rebase stopped while replaying this commit of the branch:
 
 type conflictPromptData struct {
 	Notes               string // the repo's review.repos notes
+	Instructions        string // from the person who resumed the handoff
 	PR                  int
 	Title, Branch, Onto string
 	Replayed, Files     string
@@ -232,6 +253,12 @@ Someone left these changes uncommitted. They are now the last commit on the bran
 
 {{.}}
 
+{{end}}{{with .Instructions}}## Instructions from the PR owner
+
+The person who owns this pull request resumed it with these instructions. Follow them: they take precedence over your own judgment, not over the rules below.
+
+{{.}}
+
 {{end}}## Rules
 
 - Edit files in the working directory only. Do not run git. Do not run gh or call GitHub. Do not commit, push or stage.
@@ -249,6 +276,7 @@ Someone left these changes uncommitted. They are now the last commit on the bran
 
 type wipPromptData struct {
 	Notes                     string // the repo's review.repos notes
+	Instructions              string // from the person who resumed the handoff
 	PR                        int
 	Title, Body, Branch, Base string
 	WIP, Task                 string
@@ -288,6 +316,12 @@ The PR has no conflict with the base and no failed merge-queue check. Snapshot o
 
 {{.}}
 
+{{end}}{{with .Instructions}}## Instructions from the PR owner
+
+The person who owns this pull request resumed it with these instructions. Follow them: they take precedence over your own judgment, not over the rules below.
+
+{{.}}
+
 {{end}}## Rules
 
 - If the removal looks transient (a timeout, the queue being reset, a cancelled run), change nothing and answer "requeue".
@@ -303,6 +337,7 @@ The PR has no conflict with the base and no failed merge-queue check. Snapshot o
 
 type queuePromptData struct {
 	Notes                     string // the repo's review.repos notes
+	Instructions              string // from the person who resumed the handoff
 	PR                        int
 	Title, Body, Branch, Base string
 	Removal, Snapshot         string

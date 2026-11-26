@@ -126,16 +126,17 @@ type Handoff struct {
 	PRURL     string `json:"pr_url,omitempty"`
 	// LastBodyWritten is the PR body TLM last wrote, to tell a human's edit from its own (M2).
 	LastBodyWritten string         `json:"last_body_written,omitempty"`
-	FixRounds       map[string]int `json:"fix_rounds,omitempty"`     // agent rounds used so far, by trigger (Trigger*)
-	AgentCommits    int            `json:"agent_commits,omitempty"`  // "commit" events ever logged: Events keeps only the last maxEvents
-	EscalatedBy     string         `json:"escalated_by,omitempty"`   // the trigger of the last needs-human, for Resume
-	Instructions    string         `json:"instructions,omitempty"`   // what the person who resumed it told the next agent run; cleared after it
-	FixedFailures   []string       `json:"fixed_failures,omitempty"` // fingerprints a fix round was spent on
-	FlakeHead       string         `json:"flake_head,omitempty"`     // the head SHA FlakeReruns counts for
-	FlakeReruns     int            `json:"flake_reruns,omitempty"`   // flake reruns on FlakeHead
-	FlakeTotal      int            `json:"flake_total,omitempty"`    // flake reruns over all heads, a merge-policy signal
-	Gen             int            `json:"gen,omitempty"`            // bumped by edits from outside the tick, which discard a tick in progress
-	Run             *RunMark       `json:"run,omitempty"`            // the agent run in flight; still set with no run in memory = lost to a restart
+	FixRounds       map[string]int `json:"fix_rounds,omitempty"`      // agent rounds used so far, by trigger (Trigger*)
+	AgentCommits    int            `json:"agent_commits,omitempty"`   // "commit" events ever logged: Events keeps only the last maxEvents
+	EscalatedBy     string         `json:"escalated_by,omitempty"`    // the trigger of the last needs-human, for Resume
+	Instructions    string         `json:"instructions,omitempty"`    // what the person who resumed it told the next agent run; cleared after it
+	ConflictUnlock  bool           `json:"conflict_unlock,omitempty"` // Instructions were given on a conflict escalation: the conflict agent may resolve migrations and lockfiles
+	FixedFailures   []string       `json:"fixed_failures,omitempty"`  // fingerprints a fix round was spent on
+	FlakeHead       string         `json:"flake_head,omitempty"`      // the head SHA FlakeReruns counts for
+	FlakeReruns     int            `json:"flake_reruns,omitempty"`    // flake reruns on FlakeHead
+	FlakeTotal      int            `json:"flake_total,omitempty"`     // flake reruns over all heads, a merge-policy signal
+	Gen             int            `json:"gen,omitempty"`             // bumped by edits from outside the tick, which discard a tick in progress
+	Run             *RunMark       `json:"run,omitempty"`             // the agent run in flight; still set with no run in memory = lost to a restart
 
 	// Stack bookkeeping (design §3): while StackParent is set, Base is the parent's branch.
 	ParentHead     string    `json:"parent_head,omitempty"`      // the parent's last head while it was open: the old base point once a squash merge hides it

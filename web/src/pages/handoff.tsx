@@ -202,7 +202,7 @@ function DirtyPanel({ v, d }: { v: HandoffView; d: Dirty }) {
 }
 
 // ResumeWithInstructions resumes with a one-off instruction for the next agent run; for a conflict it also lets
-// the agent resolve protected files (migrations, lockfiles) in that conflict.
+// the agent resolve migrations and lockfiles in that conflict.
 function ResumeWithInstructions({ v }: { v: HandoffView }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -217,7 +217,7 @@ function ResumeWithInstructions({ v }: { v: HandoffView }) {
     }
   };
   return <div class="instructions">
-    <label for="resume-instructions" class="muted">Or tell the next agent run how to deal with it (a conflict agent may then resolve protected files in the conflict):</label>
+    <label for="resume-instructions" class="muted">Or tell the next agent run how to deal with it (on a rebase conflict, the agent may then resolve migrations and lockfiles in it):</label>
     <textarea id="resume-instructions" rows={3} value={text} placeholder="e.g. keep both migrations and chain ours after theirs"
       onInput={(e) => setText(e.currentTarget.value)} />
     <div class="actions"><button class="btn small" type="button" disabled={busy || !text.trim()} onClick={send}>Resume with instructions</button></div>

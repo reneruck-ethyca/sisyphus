@@ -1,10 +1,10 @@
 package lastmile
 
 import (
-	"strings"
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/reneruck/sisyphus/internal/github"
@@ -40,6 +40,9 @@ func (m *Manager) update(id string, fn func(h *Handoff) error) (Handoff, error) 
 // the next run that calls an agent, and let a conflict agent resolve protected files.
 func (m *Manager) Resume(ctx context.Context, id, instructions string) (Handoff, error) {
 	instructions = strings.TrimSpace(instructions)
+	if len(instructions) > maxAgentTask {
+		return Handoff{}, invalid("instructions are %d bytes, over %d", len(instructions), maxAgentTask)
+	}
 	h, err := m.update(id, func(h *Handoff) error {
 		if h.State != StateNeedsHuman {
 			return invalid("handoff %s is %s, not needs-human", id, h.State)
@@ -47,6 +50,7 @@ func (m *Manager) Resume(ctx context.Context, id, instructions string) (Handoff,
 		if _, busy := m.running.get(id); busy { // its outcome would land on a resumed handoff
 			return invalid("an agent is running on %s: wait for it to finish", id)
 		}
+		h.ConflictUnlock = instructions != "" && h.EscalatedBy == TriggerConflict
 		m.unescalate(h)
 		if h.Instructions = instructions; instructions != "" {
 			logEvent(h, m.now(), "resumed", "resumed with instructions: "+instructions)
