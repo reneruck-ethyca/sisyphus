@@ -90,7 +90,9 @@ func (r *Reviewer) prepare(ctx context.Context, job Job, runID, beforeAgent stri
 // it can't read what happened on the PR after the review being replayed.
 // Nothing is posted; the output stays in the returned run's Dir.
 func (r *Reviewer) Eval(ctx context.Context, job Job, runID string) (run Run, spec container.Spec, stop func(), err error) {
+	start := time.Now()
 	run, spec, stop, err = r.prepare(ctx, job, runID, "unset GH_TOKEN GITHUB_TOKEN\n")
+	run.Started = start
 	if err != nil {
 		return run, spec, stop, err
 	}

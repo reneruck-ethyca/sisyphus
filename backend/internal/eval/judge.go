@@ -308,13 +308,13 @@ func scoreRun(dir string) ([]Score, error) {
 	}
 	s.VerdictOK = s.Verdict == c.Verdict
 	s.Ended, s.Cost, s.Turns, s.Duration, s.Leaked = readLog(filepath.Join(dir, "log"), m.Leaks)
+	if !run.Started.IsZero() && !run.Finished.IsZero() { // wall clock, single or pipeline; else the agent's own time
+		s.Duration = run.Finished.Sub(run.Started)
+	}
 	if len(run.Nodes) > 0 {
-		s.Ended, s.Cost, s.Turns, s.Duration = "", 0, 0, 0
+		s.Ended, s.Cost, s.Turns = "", 0, 0
 		if run.Claude != nil {
 			s.Ended = run.Claude.Subtype
-		}
-		if !run.Finished.IsZero() {
-			s.Duration = run.Finished.Sub(run.Started)
 		}
 		for _, n := range run.Nodes {
 			s.Cost += n.CostUSD

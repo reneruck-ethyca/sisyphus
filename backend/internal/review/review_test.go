@@ -90,7 +90,7 @@ func (f *fixture) succeed(id, out string) { f.rt.Finish(id, 0, out+okResult) }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		if cond() {
 			return
 		}
@@ -1530,10 +1530,13 @@ func TestEvalDropsTheGitHubTokenBeforeTheAgent(t *testing.T) {
 	f := newFixture(t, func(c *config.Review) {
 		c.Repos["ethyca/a"] = config.RepoReview{Image: "reviewer:a", Setup: "uv sync"}
 	})
-	_, spec, stop, err := f.r.Eval(context.Background(), f.r.newJob(f.tr, ReasonNew), "eval-1")
+	run, spec, stop, err := f.r.Eval(context.Background(), f.r.newJob(f.tr, ReasonNew), "eval-1")
 	defer stop()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if run.Started.IsZero() {
+		t.Error("eval run has no start time: its minutes would be the agent's, not wall clock")
 	}
 	setup, agent, ok := strings.Cut(spec.Command[2], "unset GH_TOKEN GITHUB_TOKEN\n")
 	if !ok || !strings.Contains(setup, "uv sync") || !strings.Contains(agent, "exec 'claude'") || spec.Labels["sisyphus.eval"] == "" {

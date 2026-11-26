@@ -91,7 +91,7 @@ place (same PID, so the LaunchAgent is happy; review containers are re-attached)
 | `review.post` | `true` | post the agent's review to GitHub; `false` = dry run (review stays in `out/review.json`) |
 | `review.agent` | `{"vendor":"claude","model":"opus","effort":"medium"}` | app-wide default review profile; a tracked PR can override it in the dashboard |
 | `review.max_turns` | `200` | Claude turn limit; hitting it fails the run |
-| `review.max_budget_usd` | `0` (none) | spend limit (only enforced with API-key auth) |
+| `review.max_budget_usd` | `0` (none) | spend limit per agent run (only enforced with API-key auth); it applies to each pipeline node, so a pipeline run can spend up to nodes × this |
 | `review.prompt_file` | built-in | Go `text/template` prompt (built in: `internal/review/prompts/preamble.md` plus `role-review.md`) |
 | `review.env_file` | `~/.config/sisyphus/review.env` | `CLAUDE_CODE_OAUTH_TOKEN` or optional `OPENAI_API_KEY`, and a read-only `GH_TOKEN` for `gh pr diff` (sisyphus posts with your host `gh` login) |
 | `review.codex_home` | `~/.config/sisyphus/codex` | private persistent Codex CLI state and ChatGPT sign-in for review containers |
@@ -301,6 +301,7 @@ then a judge (`claude -p`, no tools) scores every run against its case and the r
   review didn't raise: label those in the case, as findings or non-issues, then
   `bin/sisyphus -judge -eval-out <dir>` re-scores the runs against the edited cases
 - whether the verdict matches, how many findings the review says it reproduced, cost, turns, minutes
+  (wall clock, run start to finish, for single and pipeline runs alike)
 - leaked: the PR's later commits or its merge commit showing up in the run's log. They're still in the
   clone, so a run that went looking for them is marked, not prevented
 
@@ -317,7 +318,8 @@ can still go past the share. Keep cases out of this repo (it's public); the defa
 For a pipeline run the judge also scores each reviewer node's `findings.json` (as review text, into
 `nodes/<id>/judge.json`), and the report adds a **per-node** table (recall, must-recall, false
 positives, cost per run and node). Cost is every node's: Claude's reported cost, Codex's priced from
-`review.prices`.
+`review.prices` (per model, USD per million tokens: `input_per_m`, `output_per_m`, and
+`cached_input_per_m` for input read from the prompt cache, billed at `input_per_m` when 0).
 
 `bin/sisyphus -eval-resynth <runs dir> -drop codex-normal,codex-adv` measures what reviewers add without
 re-running them: for each pipeline run in the dir it re-runs only the review node, on the stored outputs

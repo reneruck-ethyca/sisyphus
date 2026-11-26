@@ -136,6 +136,26 @@ func TestScorePerNode(t *testing.T) {
 	}
 }
 
+func TestMinutesAreWallClock(t *testing.T) {
+	times := `"started":"2026-11-26T10:00:00Z","finished":"2026-11-26T10:05:00Z"`
+	single := filepath.Join(t.TempDir(), "eval-x-r1")
+	writeRun(t, single, true, map[string]string{
+		"log":      `{"subtype":"success","total_cost_usd":1,"num_turns":4,"type":"result","duration_ms":120000}` + "\n",
+		"run.json": `{` + times + `}`,
+	})
+	pipeline := filepath.Join(t.TempDir(), "eval-x-r1")
+	writeRun(t, pipeline, true, map[string]string{"run.json": `{` + times + `,"nodes":[{"id":"r","cost_usd":1}]}`})
+	for name, dir := range map[string]string{"single": single, "pipeline": pipeline} {
+		ss, err := scoreRun(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ss[0].Duration != 5*time.Minute {
+			t.Errorf("%s: duration = %v, want 5m (start to finish)", name, ss[0].Duration)
+		}
+	}
+}
+
 func TestFindingsAsReviewText(t *testing.T) {
 	text := findingsText(&review.Findings{Summary: "overall", Findings: []review.Finding{
 		{Title: "Nil map write", Path: "a/b.go", Line: 12, Detail: "m is nil when x"},
