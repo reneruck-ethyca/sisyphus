@@ -108,7 +108,7 @@ func (r *Reviewer) acquireSlot(ctx context.Context, key string, cancel context.C
 				r.mu.Unlock()
 				return fmt.Errorf("task %s is already running", key)
 			}
-			if len(r.active) < r.cfg.MaxConcurrent {
+			if r.usedLocked() < r.cfg.MaxConcurrent {
 				r.active[key] = cancel
 				r.mu.Unlock()
 				return nil
@@ -166,7 +166,7 @@ func (r *Reviewer) runTask(ctx context.Context, key string, run Run, t Task) (re
 	r.record(key, run.ID, func(x *Run) { x.Container, x.Name = cid, spec.Name })
 
 	gated := false
-	logs, err := r.tail(bg, key, run, cid, func(line string) bool {
+	logs, err := r.tail(bg, key, run, "", cid, func(line string) bool {
 		if t.AfterSetup == nil || gated || line != setupDone {
 			return false
 		}

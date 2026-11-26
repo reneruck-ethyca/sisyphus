@@ -28,6 +28,8 @@ type ClaudeResult struct {
 	CostUSD   float64 `json:"cost_usd"`
 	Duration  int64   `json:"duration_ms"`
 	Error     string  `json:"error,omitempty"`
+	TokensIn  int     `json:"tokens_in,omitempty"`
+	TokensOut int     `json:"tokens_out,omitempty"`
 }
 
 const (
@@ -54,6 +56,10 @@ func parseLine(n int, line string) ([]Event, *ClaudeResult, *Window) {
 		CostUSD   float64  `json:"total_cost_usd"`
 		SessionID string   `json:"session_id"`
 		Errors    []string `json:"errors"`
+		Usage     struct {
+			Input  int `json:"input_tokens"`
+			Output int `json:"output_tokens"`
+		} `json:"usage"`
 		RateLimit struct {
 			Windows struct {
 				FiveHour *struct {
@@ -113,7 +119,7 @@ func parseLine(n int, line string) ([]Event, *ClaudeResult, *Window) {
 		return out, nil, nil
 	case "result":
 		r := &ClaudeResult{Subtype: m.Subtype, IsError: m.IsError, SessionID: m.SessionID, NumTurns: m.NumTurns,
-			CostUSD: m.CostUSD, Duration: m.Duration, Error: strings.Join(m.Errors, "; ")}
+			CostUSD: m.CostUSD, Duration: m.Duration, Error: strings.Join(m.Errors, "; "), TokensIn: m.Usage.Input, TokensOut: m.Usage.Output}
 		text := fmt.Sprintf("%s · %d turns · %s · $%.2f", m.Subtype, m.NumTurns,
 			(time.Duration(m.Duration) * time.Millisecond).Round(time.Second), m.CostUSD)
 		if r.Error != "" {
@@ -187,7 +193,7 @@ func codexEvent(n int, line string) (normalizedCodex, bool) {
 		}
 		return normalizedCodex{}, true
 	case "turn.completed":
-		return normalizedCodex{events: []Event{e("result", "", "Codex turn completed", false)}, result: &ClaudeResult{Subtype: "success"}}, true
+		return normalizedCodex{events: []Event{e("result", "", "Codex turn completed", false)}, result: &ClaudeResult{Subtype: "success", TokensIn: m.Usage.Input, TokensOut: m.Usage.Output}}, true
 	case "turn.failed", "error":
 		msg := cmp.Or(m.Error.Message, m.Message, m.Type)
 		return normalizedCodex{events: []Event{e("result", "", msg, true)}, result: &ClaudeResult{Subtype: "error", IsError: true, Error: msg}}, true

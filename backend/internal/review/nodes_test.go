@@ -1,0 +1,458 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reneruck/sisyphus/internal/config"
+	"github.com/reneruck/sisyphus/internal/container"
+	"github.com/reneruck/sisyphus/internal/gittest"
+	"github.com/reneruck/sisyphus/internal/proc"
+	"github.com/reneruck/sisyphus/internal/worktree"
+)
+
+var reviewers = []string{"claude-normal", "claude-adv", "codex-normal", "codex-adv"}
+
+const (
+	okFindings = `{"summary":"s","findings":[]}`
+	panelPost  = `{"event":"COMMENT","body":"the panel's review"}`
+)
+
+func panelConfig(t *testing.T) func(*config.Review) {
+	key := filepath.Join(t.TempDir(), "openai.env")
+	return func(c *config.Review) {
+		c.MaxConcurrent = 4
+		c.Pipeline = "panel"
+		codex := &config.Agent{Vendor: "codex", Model: "gpt-5"}
+		c.Pipelines = map[string]config.Pipeline{"panel": {Nodes: []config.PipelineNode{
+			{ID: "claude-normal", Prompt: "normal", Output: "findings"},
+			{ID: "claude-adv", Prompt: "adversarial", Output: "findings", Stack: true},
+			{ID: "codex-normal", Agent: codex, Prompt: "normal", Output: "findings", EnvFile: key},
+			{ID: "codex-adv", Agent: codex, Prompt: "adversarial", Output: "findings", Stack: true, EnvFile: key},
+			{ID: "synth", Prompt: "synthesize", Output: "review", Needs: reviewers, MinNeeds: 1},
+		}}}
+	}
+}
+
+// gitTrees stands in for wtp with plain git worktrees.
+func gitTrees(t *testing.T, r *Reviewer) {
+	root := t.TempDir()
+	r.addTree = func(ctx context.Context, repo, branch, sha string) (string, error) {
+		dir := filepath.Join(root, strings.ReplaceAll(branch, "/", "_"))
+		_, err := proc.Run(ctx, repo, "git", "worktree", "add", "-q", "-b", branch, dir, sha)
+		return dir, err
+	}
+	r.rmTree = func(ctx context.Context, repo, branch string) error {
+		if dir, _ := worktree.Find(ctx, repo, branch); dir != "" {
+			if _, err := proc.Run(ctx, repo, "git", "worktree", "remove", "--force", dir); err != nil {
+				return err
+			}
+		}
+		_, err := proc.Run(ctx, repo, "git", "branch", "-D", branch)
+		return err
+	}
+}
+
+func panelFixture(t *testing.T, mutate ...func(*config.Review)) *fixture {
+	f := newFixture(t, append([]func(*config.Review){panelConfig(t)}, mutate...)...)
+	gitTrees(t, f.r)
+	return f
+}
+
+func (f *fixture) nodeBranches(t *testing.T) []string {
+	out := gittest.Git(t, f.tr.Worktree, "for-each-ref", "--format=%(refname:short)", "refs/heads/sisyphus-node/")
+	return strings.Fields(out)
+}
+
+// nodeContainer waits for node id's container and returns it with its spec.
+func (f *fixture) nodeContainer(t *testing.T, id string) (string, container.Spec) {
+	t.Helper()
+	var cid string
+	waitFor(t, id+" to start", func() bool {
+		cs, _ := f.rt.List(context.Background(), map[string]string{"sisyphus.node": id})
+		if len(cs) == 1 {
+			cid = cs[0].ID
+		}
+		return cid != ""
+	})
+	for _, s := range f.rt.Started() {
+		if s.Labels["sisyphus.node"] == id {
+			return cid, s
+		}
+	}
+	t.Fatalf("no spec for %s", id)
+	return "", container.Spec{}
+}
+
+func mountSource(s container.Spec, target string) string {
+	for _, m := range s.Mounts {
+		if m.Target == target {
+			return m.Source
+		}
+	}
+	return ""
+}
+
+// finishNode makes node id write body to /out/<file> and succeed.
+func (f *fixture) finishNode(t *testing.T, id, file, body string) {
+	t.Helper()
+	cid, s := f.nodeContainer(t, id)
+	if err := os.WriteFile(filepath.Join(mountSource(s, "/out"), file), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.succeed(cid, "")
+}
+
+func nodeStatus(run Run) map[string]string {
+	m := map[string]string{}
+	for _, n := range run.Nodes {
+		m[n.ID] = n.Status
+	}
+	return m
+}
+
+func TestPanelFirstReviewOnly(t *testing.T) {
+	f := panelFixture(t)
+	for reason, want := range map[string]string{ReasonNew: "panel", ReasonCommits: "single", ReasonReplies: "single", ReasonManual: "panel"} {
+		if got := f.r.newJob(f.tr, reason).Pipeline; got != want {
+			t.Errorf("%s: pipeline %q, want %q", reason, got, want)
+		}
+	}
+	design := f.tr
+	design.DesignReview = true
+	if got := f.r.newJob(design, ReasonManual).Pipeline; got != "single" {
+		t.Errorf("design review: pipeline %q", got)
+	}
+	f.r.st.Runs[refA.Key()] = []Run{{ID: "r0", Status: Succeeded}}
+	if got := f.r.newJob(f.tr, ReasonManual).Pipeline; got != "single" {
+		t.Errorf("manual after a review: pipeline %q", got)
+	}
+}
+
+func TestPanelRunPosts(t *testing.T) {
+	gh := &fakeGH{}
+	f := panelFixture(t, func(c *config.Review) { c.Post = true })
+	f.r.GitHub = gh
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	for _, id := range reviewers {
+		f.finishNode(t, id, "findings.json", okFindings)
+	}
+	_, synth := f.nodeContainer(t, "synth")
+	for _, id := range reviewers {
+		if src := mountSource(synth, "/sisyphus/inputs/"+id); !strings.HasSuffix(src, filepath.Join("nodes", id, "out")) {
+			t.Errorf("synth input %s = %q", id, src)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(mountSource(synth, "/sisyphus/inputs/_meta"), "missing.json")); string(b) != "[]" {
+		t.Errorf("missing.json = %q", b)
+	}
+	f.finishNode(t, "synth", "review.json", panelPost)
+	waitFor(t, "run to finish", f.lastStatus(Succeeded))
+
+	run := f.runs()[0]
+	if b, _ := os.ReadFile(filepath.Join(run.Dir, "out", "review.json")); string(b) != panelPost {
+		t.Errorf("run review.json = %q", b)
+	}
+	if reviews, _ := gh.posted(); len(reviews) != 1 || !strings.Contains(reviews[0], "the panel's review") {
+		t.Errorf("posted %q", reviews)
+	}
+	if run.Pipeline != "panel" || len(run.Nodes) != 5 {
+		t.Fatalf("run = %+v", run)
+	}
+	for _, n := range run.Nodes {
+		if n.Status != Succeeded || n.Container == "" || n.Started.IsZero() || n.Finished.IsZero() || n.Result == nil {
+			t.Errorf("node %+v", n)
+		}
+	}
+	if run.Claude == nil || run.Claude.CostUSD != 1.25 {
+		t.Errorf("run.Claude = %+v", run.Claude)
+	}
+	if len(f.containers()) != 0 {
+		t.Errorf("containers left: %+v", f.containers())
+	}
+	if b := f.nodeBranches(t); len(b) != 0 {
+		t.Errorf("node branches left: %q", b)
+	}
+	if u, ok := f.locks.TryLock(refA.Key()); !ok {
+		t.Error("lock not released")
+	} else {
+		u()
+	}
+	if evs, _, err := f.r.Events(refA.Key(), run.ID, "synth"); err != nil || len(evs) == 0 || evs[len(evs)-1].Kind != "result" {
+		t.Errorf("synth events = %+v, %v", evs, err)
+	}
+	if _, _, err := f.r.Events(refA.Key(), run.ID, "../x"); !errors.Is(err, ErrNoRun) {
+		t.Errorf("unknown node: %v", err)
+	}
+}
+
+func TestPanelReviewerFails(t *testing.T) {
+	f := panelFixture(t)
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	f.finishNode(t, "codex-adv", "findings.json", "{")
+	for _, id := range reviewers[:3] {
+		f.finishNode(t, id, "findings.json", okFindings)
+	}
+	_, synth := f.nodeContainer(t, "synth")
+	var missing []string
+	b, _ := os.ReadFile(filepath.Join(mountSource(synth, "/sisyphus/inputs/_meta"), "missing.json"))
+	if json.Unmarshal(b, &missing) != nil || !slices.Equal(missing, []string{"codex-adv"}) {
+		t.Errorf("missing.json = %q", b)
+	}
+	if src := mountSource(synth, "/sisyphus/inputs/codex-adv"); src != "" {
+		t.Errorf("failed reviewer mounted: %s", src)
+	}
+	if p, _ := os.ReadFile(filepath.Join(filepath.Dir(mountSource(synth, "/out")), "prompt.md")); !strings.Contains(string(p), "codex-adv") {
+		t.Errorf("synth prompt doesn't name the missing reviewer:\n%s", p)
+	}
+	f.finishNode(t, "synth", "review.json", panelPost)
+	waitFor(t, "run to finish", f.lastStatus(Succeeded))
+	if st := nodeStatus(f.runs()[0]); st["codex-adv"] != Failed || st["synth"] != Succeeded {
+		t.Errorf("nodes = %v", st)
+	}
+}
+
+func TestPanelAllFail(t *testing.T) {
+	gh := &fakeGH{}
+	f := panelFixture(t, func(c *config.Review) { c.Post = true })
+	f.r.GitHub = gh
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	for _, id := range reviewers {
+		f.finishNode(t, id, "findings.json", "null")
+	}
+	waitFor(t, "run to fail", f.lastStatus(Failed))
+	if n := len(f.rt.Started()); n != 4 {
+		t.Errorf("%d containers started, want 4 (no synth)", n)
+	}
+	if reviews, _ := gh.posted(); len(reviews) != 0 {
+		t.Errorf("posted %q", reviews)
+	}
+	if st := nodeStatus(f.runs()[0]); st["synth"] != NodeSkipped {
+		t.Errorf("nodes = %v", st)
+	}
+}
+
+func TestPanelSuperseded(t *testing.T) {
+	gh := &fakeGH{}
+	f := panelFixture(t, func(c *config.Review) {
+		c.Post = true
+		withStack("", config.StackFromWorktree)(c)
+	})
+	sh := &fakeShell{}
+	f.r.sh = sh.run
+	f.r.GitHub = gh
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	f.r.cancel(refA.Key(), errSuperseded)
+	waitFor(t, "run cancelled", f.lastStatus(Cancelled))
+	if len(f.containers()) != 0 {
+		t.Errorf("containers left: %+v", f.containers())
+	}
+	if downs := sh.composed("down"); !slices.Equal(slices.Sorted(slices.Values(downs)), []string{"proj-pr-1-claude-adv", "proj-pr-1-codex-adv"}) {
+		t.Errorf("stacks removed = %q", downs)
+	}
+	if b := f.nodeBranches(t); len(b) != 0 {
+		t.Errorf("node branches left: %q", b)
+	}
+	if reviews, _ := gh.posted(); len(reviews) != 0 {
+		t.Errorf("posted %q", reviews)
+	}
+	run := f.runs()[0]
+	if !strings.Contains(run.Error, errSuperseded.Error()) {
+		t.Errorf("error = %q", run.Error)
+	}
+	for id, st := range nodeStatus(run) {
+		if st != Cancelled && !(id == "synth" && st == NodeSkipped) {
+			t.Errorf("node %s: %s", id, st)
+		}
+	}
+}
+
+func TestPanelSlots(t *testing.T) {
+	f := panelFixture(t)
+	f.r.mu.Lock()
+	f.r.active[taskPrefix+"x"] = func(error) {}
+	f.r.mu.Unlock()
+	f.start(t)
+	f.r.Tracked(f.tr)
+	time.Sleep(50 * time.Millisecond)
+	if n := len(f.rt.Started()); n != 0 || f.r.Status()[refA.Key()].State != StateQueued {
+		t.Fatalf("started %d with 3 of 4 slots free", n)
+	}
+	f.r.mu.Lock()
+	delete(f.r.active, taskPrefix+"x")
+	f.r.mu.Unlock()
+	f.r.poke()
+	waitFor(t, "reviewers start", f.started(4))
+	if used, _ := f.r.Slots(); used != 4 {
+		t.Errorf("slots used = %d", used)
+	}
+}
+
+func TestPanelRestartLost(t *testing.T) {
+	f, sh := stackFixture(t, func(c *config.Review) {
+		panelConfig(t)(c)
+		withStack("", config.StackFromWorktree)(c)
+	})
+	gitTrees(t, f.r)
+	key := refA.Key()
+	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonNew, Pipeline: "panel"}, Pipeline: "panel", Status: Running,
+		Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r1")}}
+	f.r.st.Stacks[key+"/claude-adv"] = &StackRun{Project: "proj-pr-1-claude-adv"}
+	node := f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r1", "sisyphus.pr": key, "sisyphus.node": "claude-adv"}, true, 0, "")
+	if _, err := f.r.addTree(context.Background(), f.tr.Worktree, "sisyphus-node/1-r1-claude-adv", f.tr.HeadSHA); err != nil {
+		t.Fatal(err)
+	}
+	f.r.Reattach(context.Background())
+	waitFor(t, "lost and requeued", func() bool {
+		st := f.r.Status()[key]
+		return st.State == StateQueued && st.Runs[0].Status == Lost && st.Queued.Pipeline == "panel"
+	})
+	waitFor(t, "node container removed", func() bool {
+		return !slices.ContainsFunc(f.containers(), func(c container.Info) bool { return c.ID == node })
+	})
+	waitFor(t, "node stack removed", func() bool { return slices.Contains(sh.composed("down"), "proj-pr-1-claude-adv") })
+	waitFor(t, "node worktree removed", func() bool { return len(f.nodeBranches(t)) == 0 })
+	if u, ok := f.locks.TryLock(key); !ok {
+		t.Error("lost pipeline run holds the worktree lock")
+	} else {
+		u()
+	}
+}
+
+func TestPanelStacks(t *testing.T) {
+	f, sh := stackFixture(t, func(c *config.Review) {
+		panelConfig(t)(c)
+		withStack("", config.StackFromWorktree)(c)
+	})
+	gitTrees(t, f.r)
+	sh.fn = func(c shellCall, out io.Writer) error {
+		if c.Script == "up" && len(c.Env) == 1 { // the stack's own pick clashes
+			io.WriteString(out, "port is already allocated\n")
+			return errors.New("exit status 1")
+		}
+		return nil
+	}
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	offsets := map[string]string{}
+	for _, u := range sh.ups() {
+		if len(u.Env) == 2 {
+			offsets[strings.TrimPrefix(u.Env[0], "WORKTREE_ID=")] = u.Env[1]
+		}
+	}
+	if len(offsets) != 2 || offsets["pr-1-claude-adv"] == "" || offsets["pr-1-claude-adv"] == offsets["pr-1-codex-adv"] {
+		t.Fatalf("stack ups = %+v", sh.ups())
+	}
+	for _, id := range reviewers {
+		_, s := f.nodeContainer(t, id)
+		want := ""
+		if strings.HasSuffix(id, "-adv") {
+			want = "proj-pr-1-" + id + "_default"
+		}
+		if s.Network != want {
+			t.Errorf("%s network = %q, want %q", id, s.Network, want)
+		}
+	}
+	for _, id := range reviewers {
+		f.finishNode(t, id, "findings.json", okFindings)
+	}
+	_, synth := f.nodeContainer(t, "synth")
+	if synth.Network != "" {
+		t.Errorf("synth network = %q", synth.Network)
+	}
+	f.finishNode(t, "synth", "review.json", panelPost)
+	waitFor(t, "run to finish", f.lastStatus(Succeeded))
+	if downs := sh.composed("down"); len(downs) != 2 {
+		t.Errorf("node stacks removed = %q", downs)
+	}
+}
+
+// Reviewers in one stage get their own cache volumes; the synthesizer is alone in its stage.
+func TestPanelCacheSlots(t *testing.T) {
+	f := panelFixture(t, func(c *config.Review) {
+		c.Repos["ethyca/a"] = config.RepoReview{Image: "img:1", Cache: []string{".venv"}}
+	})
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "reviewers start", f.started(4))
+	vols := map[string]bool{}
+	for _, id := range reviewers {
+		_, s := f.nodeContainer(t, id)
+		for _, m := range s.Mounts {
+			if strings.HasSuffix(m.Target, "/.venv") {
+				vols[m.Source] = true
+			}
+		}
+	}
+	if len(vols) != 4 || !vols[volumeName("ethyca/a", ".venv", "-n3")] {
+		t.Errorf("reviewer volumes = %v", vols)
+	}
+	for _, id := range reviewers {
+		f.finishNode(t, id, "findings.json", okFindings)
+	}
+	_, synth := f.nodeContainer(t, "synth")
+	for _, m := range synth.Mounts {
+		if strings.HasSuffix(m.Target, "/.venv") && m.Source != volumeName("ethyca/a", ".venv", "-n0") {
+			t.Errorf("synth volume = %q", m.Source)
+		}
+	}
+}
+
+// The eval runs a pipeline without the app: no records, no GitHub token, and
+// containers the app's orphan sweep leaves alone.
+func TestPanelEval(t *testing.T) {
+	f := panelFixture(t)
+	run := Run{ID: "eval-1", Job: Job{PR: f.tr, Reason: ReasonNew, Base: "abc", Pipeline: "panel"}, Dir: filepath.Join(t.TempDir(), "eval-1")}
+	type result struct {
+		run Run
+		err error
+	}
+	done := make(chan result)
+	go func() {
+		res, err := f.r.runPipeline(context.Background(), run, f.r.cfg.Pipelines["panel"], pipelineOpts{Eval: true})
+		done <- result{res, err}
+	}()
+	waitFor(t, "reviewers start", func() bool {
+		cs, _ := f.rt.List(context.Background(), map[string]string{"sisyphus.eval": refA.Key()})
+		return len(cs) == 4
+	})
+	for _, id := range reviewers {
+		f.finishNode(t, id, "findings.json", okFindings)
+	}
+	f.finishNode(t, "synth", "review.json", panelPost)
+	got := <-done
+	if got.err != nil || len(got.run.Nodes) != 5 || got.run.Claude == nil {
+		t.Fatalf("run = %+v, err %v", got.run, got.err)
+	}
+	for _, s := range f.rt.Started() {
+		if s.Labels["sisyphus"] != "" || !strings.Contains(s.Command[2], "unset GH_TOKEN GITHUB_TOKEN\n") {
+			t.Errorf("%s: labels %v, script:\n%s", s.Labels["sisyphus.node"], s.Labels, s.Command[2])
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(run.Dir, "out", "review.json")); string(b) != panelPost {
+		t.Errorf("review.json = %q", b)
+	}
+	if p, _ := os.ReadFile(filepath.Join(run.Dir, "nodes", "claude-normal", "prompt.md")); !strings.Contains(string(p), "git diff abc...HEAD") {
+		t.Errorf("prompt doesn't diff against the eval base:\n%s", p)
+	}
+	if len(f.runs()) != 0 {
+		t.Errorf("eval recorded runs: %+v", f.runs())
+	}
+}

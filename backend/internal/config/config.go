@@ -316,6 +316,9 @@ func (p Pipeline) check(maxConcurrent int) error {
 	}
 	count := 0
 	for _, n := range p.Nodes {
+		if n.ID == "_meta" { // mounted at /sisyphus/inputs/_meta, beside the inputs
+			return fmt.Errorf("node id %q is reserved", n.ID)
+		}
 		if n.Agent != nil {
 			if err := n.Agent.Check(); err != nil {
 				return fmt.Errorf("node %q: %w", n.ID, err)
@@ -725,6 +728,9 @@ func (r Review) check() error {
 	for name, p := range r.Pipelines {
 		if err := p.check(r.MaxConcurrent); err != nil {
 			return fmt.Errorf("pipelines[%q]: %w", name, err)
+		}
+		if name == "single" && len(p.Nodes) != 1 { // re-reviews run "single" in one container
+			return fmt.Errorf("pipelines[%q] must have exactly one node", name)
 		}
 	}
 	for name, repo := range r.Repos {

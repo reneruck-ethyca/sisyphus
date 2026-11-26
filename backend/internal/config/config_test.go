@@ -327,6 +327,8 @@ func TestPipelineConfig(t *testing.T) {
 		{"too wide", `{"review":{"max_concurrent":2,"pipelines":{"p":` + panelJSON + `}}}`, `"p"`},
 		{"min_needs too big", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":2`) + `]}}}}`, `"p"`},
 		{"min_needs negative", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":-1`) + `]}}}}`, `"p"`},
+		{"multi-node single", `{"review":{"pipelines":{"single":{"nodes":[` + node("a", "normal", "findings", "") + `,` + rev + `]}}}}`, `"single"`},
+		{"meta id", `{"review":{"pipelines":{"p":{"nodes":[` + node("_meta", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["_meta"]`) + `]}}}}`, `"_meta"`},
 		{"bad agent", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "review", `,"agent":{"vendor":"x","model":"m"}`) + `]}}}}`, `"p"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

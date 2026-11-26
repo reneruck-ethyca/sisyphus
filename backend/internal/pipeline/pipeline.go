@@ -74,6 +74,12 @@ func Validate(nodes []Node) error {
 	return err
 }
 
+// Stages is the node ids by topological level: each stage can run at once (nil on invalid input).
+func Stages(nodes []Node) [][]string {
+	lv, _ := levels(nodes)
+	return lv
+}
+
 // Width is the largest number of nodes that can run at once (nodes per topological level).
 func Width(nodes []Node) int {
 	lv, _ := levels(nodes)

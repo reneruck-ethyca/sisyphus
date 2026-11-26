@@ -313,6 +313,9 @@ func prepareCodexHome(home string, seed bool) error { // config.Load always sets
 		return fmt.Errorf("reading Codex CLI sign-in: %w", err)
 	}
 	f, err := os.OpenFile(auth, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return nil // a parallel run seeded it first
+	}
 	if err != nil {
 		return fmt.Errorf("copying Codex CLI sign-in: %w", err)
 	}

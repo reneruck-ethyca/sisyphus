@@ -141,11 +141,11 @@ func (s server) runDir(prID, runID string) (string, bool) {
 }
 
 // runEvents is a run's readable output so far, and the number of the next line.
-func (s server) runEvents(prID, runID string) ([]review.Event, int, error) {
+func (s server) runEvents(prID, runID, node string) ([]review.Event, int, error) {
 	if s.rev == nil {
 		return nil, 0, review.ErrNoRun
 	}
-	return s.rev.Events(prID, runID)
+	return s.rev.Events(prID, runID, node)
 }
 
 // reviewFile is what a run's agent wrote to out/review.json; nil if it wrote none.
@@ -448,7 +448,7 @@ func newHandler(srv server) http.Handler {
 
 	// A run's output so far, and Next, the line its live stream (…/events?from=Next) carries on from.
 	mux.HandleFunc("GET /api/prs/{owner}/{repo}/{number}/runs/{run}/log", func(w http.ResponseWriter, r *http.Request) {
-		evs, next, err := srv.runEvents(prID(r), r.PathValue("run"))
+		evs, next, err := srv.runEvents(prID(r), r.PathValue("run"), r.URL.Query().Get("node"))
 		if errors.Is(err, review.ErrNoRun) {
 			http.NotFound(w, r)
 			return
@@ -596,7 +596,7 @@ func streamRun(w http.ResponseWriter, r *http.Request, srv server) {
 		http.NotFound(w, r)
 		return
 	}
-	events, err := srv.rev.Follow(r.Context(), prID(r), r.PathValue("run"), from)
+	events, err := srv.rev.Follow(r.Context(), prID(r), r.PathValue("run"), r.URL.Query().Get("node"), from)
 	if err != nil {
 		http.NotFound(w, r)
 		return

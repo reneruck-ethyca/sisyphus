@@ -4,6 +4,7 @@
 package review
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/container"
 	"github.com/reneruck/sisyphus/internal/jsonfile"
+	"github.com/reneruck/sisyphus/internal/pipeline"
 	"github.com/reneruck/sisyphus/internal/tracker"
 	"github.com/reneruck/sisyphus/internal/worktree"
 )
@@ -32,6 +34,7 @@ type Job struct {
 	Attempt   int             `json:"attempt,omitempty"`   // retries so far; 0 = first try
 	NotBefore time.Time       `json:"not_before,omitzero"` // a retry waits until then
 	Base      string          `json:"base,omitempty"`      // diff against this commit, not GitHub's diff (evals)
+	Pipeline  string          `json:"pipeline,omitempty"`  // resolved at queueing; "single" (or "") = one container
 }
 
 // Why a job was queued.
@@ -80,12 +83,15 @@ type Run struct {
 	Stack     *StackRun     `json:"stack,omitempty"`     // the local stack it ran against
 	PostNote  string        `json:"post_note,omitempty"` // what came of posting, in a line (succeeded runs)
 	Overdue   bool          `json:"overdue,omitempty"`   // still running past review.timeout (set by Status)
+	Pipeline  string        `json:"pipeline,omitempty"`
+	Nodes     []NodeRun     `json:"nodes,omitempty"` // a multi-node pipeline's nodes; their files are in nodes/<id>/
 }
 
 // runEvent is an Event of one run, as streamed to subscribers.
 type runEvent struct {
-	PR  string `json:"pr"`
-	Run string `json:"run"`
+	PR   string `json:"pr"`
+	Run  string `json:"run"`
+	Node string `json:"node,omitempty"`
 	Event
 }
 
@@ -169,6 +175,7 @@ type Reviewer struct {
 	sugMu       sync.Mutex // guards every load-modify-save of a PR's suggestions file
 	st          store
 	active      map[string]context.CancelCauseFunc // running, by PR ID
+	wide        map[string]int                     // slots a running pipeline takes beyond its one in active, by PR ID
 	wake        chan struct{}
 	unavailable string // why the runtime can't start containers right now
 	overBudget  bool   // the 5-hour budget held reviews back at the last dispatch
@@ -176,12 +183,17 @@ type Reviewer struct {
 	subs        map[chan runEvent]struct{}
 	skipped     map[string]bool // repos without review config and missing env files, logged once
 	sh          func(ctx context.Context, dir string, env []string, script string, out io.Writer) error
+	addTree     func(ctx context.Context, repoDir, branch, commit string) (string, error) // a node's worktree; replaced in tests
+	rmTree      func(ctx context.Context, repoDir, branch string) error
 }
 
 func New(cfg config.Review, rt container.Runtime, locks *tracker.Locks, dir string) (*Reviewer, error) {
 	r := &Reviewer{cfg: cfg, rt: rt, locks: locks, dir: dir, st: store{Runs: map[string][]Run{}},
-		active: map[string]context.CancelCauseFunc{}, wake: make(chan struct{}, 1),
-		subs: map[chan runEvent]struct{}{}, skipped: map[string]bool{}, sh: shell, host: nopHost{}}
+		active: map[string]context.CancelCauseFunc{}, wide: map[string]int{}, wake: make(chan struct{}, 1),
+		subs: map[chan runEvent]struct{}{}, skipped: map[string]bool{}, sh: shell, host: nopHost{},
+		addTree: worktree.CreateAt, rmTree: func(ctx context.Context, repoDir, branch string) error {
+			return worktree.Remove(ctx, repoDir, branch, true)
+		}}
 	if err := jsonfile.Load(r.storePath(), &r.st); err != nil {
 		return nil, err
 	}
@@ -259,7 +271,47 @@ func (r *Reviewer) newJob(tr tracker.Tracked, reason string) Job {
 	if tr.Agent != nil {
 		agent = *tr.Agent
 	}
-	return Job{PR: tr, Agent: agent, Reason: reason}
+	return Job{PR: tr, Agent: agent, Reason: reason, Pipeline: r.pipelineFor(tr, reason)}
+}
+
+// pipelineFor names the pipeline a job runs: the repo's for a PR's first review,
+// "single" for re-reviews and design reviews.
+func (r *Reviewer) pipelineFor(tr tracker.Tracked, reason string) string {
+	first := reason == ReasonNew || reason == ReasonManual && !r.reviewed(tr.Key())
+	if !first || tr.DesignReview {
+		return "single"
+	}
+	name, _ := r.cfg.PipelineFor(tr.Repo)
+	return name
+}
+
+func (r *Reviewer) reviewed(prID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.ContainsFunc(r.st.Runs[prID], func(x Run) bool { return x.Status == Succeeded })
+}
+
+// multiNode is the pipeline j runs, if it has more than one node; else j takes today's single-container path.
+func (r *Reviewer) multiNode(j Job) (config.Pipeline, bool) {
+	p, ok := r.cfg.Pipelines[j.Pipeline]
+	return p, ok && len(p.Nodes) > 1
+}
+
+// width is the run slots j takes: its pipeline's widest stage.
+func (r *Reviewer) width(j Job) int {
+	if p, ok := r.multiNode(j); ok {
+		return pipeline.Width(p.Graph())
+	}
+	return 1
+}
+
+// usedLocked is the run slots taken.
+func (r *Reviewer) usedLocked() int {
+	n := len(r.active)
+	for _, w := range r.wide {
+		n += w
+	}
+	return n
 }
 
 // Blocked says why repo's reviews can't run now ("" = they can): no review
@@ -427,7 +479,7 @@ func (r *Reviewer) enqueue(j Job) {
 		r.st.Queue = append(r.st.Queue, j)
 	} else {
 		if rank[r.st.Queue[i].Reason] > rank[j.Reason] {
-			j.Reason = r.st.Queue[i].Reason
+			j.Reason, j.Pipeline = r.st.Queue[i].Reason, r.st.Queue[i].Pipeline
 		}
 		r.st.Queue[i] = j
 	}
@@ -480,7 +532,7 @@ func (r *Reviewer) Cancel(prID string) error {
 // the runtime isn't up yet (as at login), and re-attaches once it is.
 func (r *Reviewer) Reattach(ctx context.Context) {
 	r.mu.Lock()
-	var left []Run
+	var left, pipelines []Run
 	var tasks []struct {
 		key string
 		run Run
@@ -495,7 +547,11 @@ func (r *Reviewer) Reattach(ctx context.Context) {
 					run Run
 				}{key, run}) // its caller is gone too: the next tick asks again
 			default:
-				left = append(left, run)
+				if _, multi := r.multiNode(run.Job); multi || len(run.Nodes) > 0 {
+					pipelines = append(pipelines, run)
+				} else {
+					left = append(left, run)
+				}
 			}
 		}
 	}
@@ -504,6 +560,9 @@ func (r *Reviewer) Reattach(ctx context.Context) {
 		r.record(t.key, t.run.ID, func(x *Run) {
 			x.Status, x.Error, x.Finished = Lost, "lost in a restart", time.Now()
 		})
+	}
+	for _, run := range pipelines { // the orphan sweep removes what its nodes left
+		r.lose(run, errors.New("pipeline runs aren't re-attached after a restart"))
 	}
 	for _, run := range left {
 		id := run.Job.PR.Key()
@@ -586,6 +645,16 @@ func (r *Reviewer) sweepOrphans(ctx context.Context) {
 			r.removeContainer(ctx, c.Labels["sisyphus.run"], c.ID)
 		}
 	}
+	_ = r.removeStacks(func(key string) bool { // logged; under r.mu
+		prID, _, node := strings.Cut(key, "/")
+		return node && !r.runningLocked(prID)
+	})
+	r.sweepNodeTrees(ctx)
+}
+
+// runningLocked says a run of prID is running.
+func (r *Reviewer) runningLocked(prID string) bool {
+	return slices.ContainsFunc(r.st.Runs[prID], func(x Run) bool { return x.Status == Running })
 }
 
 // waitRuntime blocks until the container runtime answers or ctx ends.
@@ -637,7 +706,7 @@ func (r *Reviewer) RuntimeError() string {
 func (r *Reviewer) Slots() (used, max int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.active), r.cfg.MaxConcurrent
+	return r.usedLocked(), r.cfg.MaxConcurrent
 }
 
 // checkRuntime keeps jobs queued while the runtime is down and retries in a minute.
@@ -705,7 +774,7 @@ func (r *Reviewer) budgetWait() time.Duration {
 // Blocked or a retry's backoff (0 = no need).
 func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 	r.mu.Lock()
-	pending := len(r.st.Queue) > 0 && len(r.active) < r.cfg.MaxConcurrent
+	pending := len(r.st.Queue) > 0 && r.usedLocked() < r.cfg.MaxConcurrent
 	r.mu.Unlock()
 	if !pending || !r.checkBudget() || !r.checkRuntime(ctx) {
 		return r.budgetWait()
@@ -731,7 +800,7 @@ func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 		runCtx context.Context
 	}
 	var starts []start
-	for i := 0; i < len(r.st.Queue) && len(r.active) < r.cfg.MaxConcurrent; {
+	for i := 0; i < len(r.st.Queue) && r.usedLocked() < r.cfg.MaxConcurrent; {
 		j := r.st.Queue[i]
 		id := j.PR.Key()
 		wait := time.Until(j.NotBefore)
@@ -740,18 +809,23 @@ func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 		} else if wait > 0 {
 			later(wait)
 		}
-		if r.active[id] != nil || blocked[j.PR.Repo] != "" || wait > 0 {
-			i++ // one run per PR, none while its repo is blocked or before a retry's time; the job waits
+		// ponytail: a pipeline waiting for its slots lets smaller jobs pass; reserve slots for it if it starves
+		need := r.width(j)
+		if r.active[id] != nil || blocked[j.PR.Repo] != "" || wait > 0 || r.usedLocked()+need > r.cfg.MaxConcurrent {
+			i++ // one run per PR, none while its repo is blocked, before a retry's time or without all its slots; the job waits
 			continue
 		}
 		r.st.Queue = slices.Delete(r.st.Queue, i, i+1)
 		now := time.Now()
 		runID := newRunID(now)
 		run := Run{ID: runID, Job: j, Image: r.cfg.Repos[j.PR.Repo].Image, Started: now, Status: Running,
-			Dir: filepath.Join(r.dir, "runs", prPath(id), runID)}
+			Dir: filepath.Join(r.dir, "runs", prPath(id), runID), Pipeline: j.Pipeline}
 		r.appendRunLocked(run.Job.PR.Key(), run) // saved with the dequeue, so a crash here is seen as "lost"
 		runCtx, cancel := context.WithCancelCause(ctx)
 		r.active[id] = cancel
+		if need > 1 {
+			r.wide[id] = need - 1
+		}
 		starts = append(starts, start{run, runCtx})
 	}
 	if len(starts) > 0 {
@@ -807,6 +881,21 @@ func (r *Reviewer) execute(appCtx, runCtx context.Context, run Run) {
 		return
 	} else if head != tr.HeadSHA {
 		fail(fmt.Errorf("worktree is at %.12s, not the announced head %.12s", head, tr.HeadSHA))
+		return
+	}
+	if p, ok := r.multiNode(run.Job); ok {
+		res, err := r.runPipeline(runCtx, run, p, pipelineOpts{})
+		if appCtx.Err() != nil {
+			return // shutting down: the record stays "running" and is requeued as lost on restart
+		}
+		status, why := Succeeded, error(nil)
+		switch {
+		case runCtx.Err() != nil:
+			status, why = Cancelled, context.Cause(runCtx)
+		case err != nil:
+			status, why = Failed, err
+		}
+		r.settle(appCtx, res, status, 0, why, unlock)
 		return
 	}
 	if st := r.cfg.Repos[tr.Repo].Stack; st != nil && skipsStack(st, tr.Files) {
@@ -901,6 +990,7 @@ func (r *Reviewer) previousHead(prID string) string {
 type tailing struct {
 	lw     *lineWriter   // nil when the log couldn't be created
 	result *ClaudeResult // the agent's final result; read it after drain
+	usage  []Span        // the agent's 5-hour window readings; read it after drain
 	done   chan struct{}
 	cancel context.CancelFunc
 }
@@ -917,14 +1007,19 @@ func (t *tailing) drain() {
 
 // tail starts following container cid of run (recorded under key) until it
 // exits or ctx ends: a context of its own, so a container that won't exit
-// can't hold the caller past drain. hook, if set, sees each line first and
-// keeps it from being parsed by returning true. An error means there's no log;
-// the returned tailing still drains.
-func (r *Reviewer) tail(ctx context.Context, key string, run Run, cid string, hook func(string) bool) (*tailing, error) {
+// can't hold the caller past drain. node, if set, is the pipeline node the
+// container runs: its log is the node's, and its result is left to the caller.
+// hook, if set, sees each line first and keeps it from being parsed by
+// returning true. An error means there's no log; the returned tailing still drains.
+func (r *Reviewer) tail(ctx context.Context, key string, run Run, node, cid string, hook func(string) bool) (*tailing, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	t := &tailing{done: make(chan struct{}), cancel: cancel}
-	_ = os.MkdirAll(run.Dir, 0o755)                       // a failure shows as os.Create's
-	logf, err := os.Create(filepath.Join(run.Dir, "log")) // docker replays from the start, so truncate
+	dir := run.Dir
+	if node != "" {
+		dir = nodeDir(run, node)
+	}
+	_ = os.MkdirAll(dir, 0o755)                       // a failure shows as os.Create's
+	logf, err := os.Create(filepath.Join(dir, "log")) // docker replays from the start, so truncate
 	if err != nil {
 		close(t.done)
 		return t, err
@@ -936,16 +1031,19 @@ func (r *Reviewer) tail(ctx context.Context, key string, run Run, cid string, ho
 		evs, res, w := parseLine(n, line)
 		if res != nil {
 			t.result = res
-			r.record(key, run.ID, func(x *Run) { x.Claude = res })
+			if node == "" {
+				r.record(key, run.ID, func(x *Run) { x.Claude = res })
+			}
 		}
 		usage := w != nil && w.plausible(time.Now())
 		if usage {
+			t.usage = observe(t.usage, *w)
 			r.record(key, run.ID, func(x *Run) { x.Usage = observe(x.Usage, *w) })
 		}
 		if res != nil || usage {
 			r.logUsage(key, run.ID, line)
 		}
-		r.publish(key, run.ID, evs)
+		r.publish(key, run.ID, node, evs)
 	}}
 	go func() {
 		defer close(t.done)
@@ -966,7 +1064,7 @@ func (r *Reviewer) follow(appCtx, runCtx context.Context, run Run, unlock func()
 	})
 	defer overdue.Stop()
 
-	logs, err := r.tail(appCtx, id, run, run.Container, nil)
+	logs, err := r.tail(appCtx, id, run, "", run.Container, nil)
 	defer logs.cancel()
 	if err != nil {
 		slog.Warn("creating run log", "run", run.ID, "err", err)
@@ -1024,6 +1122,13 @@ func (r *Reviewer) follow(appCtx, runCtx context.Context, run Run, unlock func()
 			status, why = Failed, errors.New("claude produced no result")
 		}
 	}
+	r.settle(appCtx, run, status, code, why, unlock)
+}
+
+// settle posts a succeeded run's review (or stores a design review's
+// suggestions), removes its container, resets a worktree sisyphus created, and finishes it.
+func (r *Reviewer) settle(appCtx context.Context, run Run, status string, code int, why error, unlock func()) {
+	id := run.Job.PR.Key()
 	bg := context.WithoutCancel(appCtx)
 	if status == Succeeded {
 		var posted *Posted
@@ -1054,7 +1159,7 @@ func (r *Reviewer) follow(appCtx, runCtx context.Context, run Run, unlock func()
 			note = postNote(posted, err, r.cfg.Post && r.GitHub != nil)
 		}
 		r.record(id, run.ID, func(x *Run) { x.Posted, x.PostNote = posted, note })
-		r.appendLog(id, run, logs.lw, "── sisyphus: "+note)
+		r.appendLog(id, run, "── sisyphus: "+note)
 		slog.Info("review "+strings.SplitN(note, ":", 2)[0], "pr", id, "run", run.ID, "note", note)
 		if err != nil {
 			what := "posting review"
@@ -1064,7 +1169,9 @@ func (r *Reviewer) follow(appCtx, runCtx context.Context, run Run, unlock func()
 			status, why = Failed, fmt.Errorf("%s: %w", what, err)
 		}
 	}
-	r.removeContainer(bg, run.ID, run.Container)
+	if run.Container != "" {
+		r.removeContainer(bg, run.ID, run.Container)
+	}
 	var cleanupErr error
 	if r.cfg.Cleanup && run.Job.PR.CreatedWorktree { // reused worktrees may hold the user's own work
 		cleanupErr = worktree.Reset(bg, run.Job.PR.Worktree, run.Job.PR.HeadSHA, r.cfg.Repos[run.Job.PR.Repo].MountPoints()...)
@@ -1116,20 +1223,27 @@ func postNote(p *Posted, err error, posting bool) string {
 }
 
 // appendLog adds a sisyphus line after the container's output, in the run log
-// and to live subscribers. lw is the run's log writer, done by now (nil = no log).
-func (r *Reviewer) appendLog(prID string, run Run, lw *lineWriter, line string) {
-	if lw == nil {
+// and to live subscribers; a run without a log gets none. Not safe for
+// concurrent calls on one run.
+func (r *Reviewer) appendLog(prID string, run Run, line string) {
+	path := filepath.Join(run.Dir, "log")
+	b, err := os.ReadFile(path)
+	if err != nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(run.Dir, "log"), os.O_APPEND|os.O_WRONLY, 0)
+	n := bytes.Count(b, []byte("\n"))
+	if len(b) > 0 && b[len(b)-1] != '\n' {
+		n++ // the line writer numbered the unterminated last line too
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		slog.Warn("appending to run log", "run", run.ID, "err", err)
 		return
 	}
 	defer f.Close()
 	if _, err := f.WriteString(line + "\n"); err == nil {
-		evs, _, _ := parseLine(lw.n, line)
-		r.publish(prID, run.ID, evs)
+		evs, _, _ := parseLine(n, line)
+		r.publish(prID, run.ID, "", evs)
 	}
 }
 
@@ -1152,13 +1266,13 @@ func (r *Reviewer) subscribe() (<-chan runEvent, func()) {
 	}
 }
 
-func (r *Reviewer) publish(prID, runID string, evs []Event) {
+func (r *Reviewer) publish(prID, runID, node string, evs []Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range evs {
 		for ch := range r.subs {
 			select {
-			case ch <- runEvent{PR: prID, Run: runID, Event: e}:
+			case ch <- runEvent{PR: prID, Run: runID, Node: node, Event: e}:
 			default:
 			}
 		}
@@ -1168,9 +1282,10 @@ func (r *Reviewer) publish(prID, runID string, evs []Event) {
 // ErrNoRun means there's no such run for the PR.
 var ErrNoRun = errors.New("no such run")
 
-// Events parses a run's log so far and returns the number of the next line to come.
-func (r *Reviewer) Events(prID, runID string) (evs []Event, next int, err error) {
-	dir, ok := r.RunDir(prID, runID)
+// Events parses the log so far of a run (node "") or of one of its pipeline nodes,
+// and returns the number of the next line to come.
+func (r *Reviewer) Events(prID, runID, node string) (evs []Event, next int, err error) {
+	dir, ok := r.logDir(prID, runID, node)
 	if !ok {
 		return nil, 0, ErrNoRun
 	}
@@ -1194,9 +1309,9 @@ func (r *Reviewer) Events(prID, runID string) (evs []Event, next int, err error)
 // Follow streams a run's events from line from on: the backlog, then live ones
 // with no gap or repeat between them. The channel closes once the run is over
 // and its last events are sent, or when ctx ends.
-func (r *Reviewer) Follow(ctx context.Context, prID, runID string, from int) (<-chan Event, error) {
+func (r *Reviewer) Follow(ctx context.Context, prID, runID, node string, from int) (<-chan Event, error) {
 	live, cancel := r.subscribe() // before the backlog, so nothing falls in between
-	backlog, next, err := r.Events(prID, runID)
+	backlog, next, err := r.Events(prID, runID, node)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -1219,7 +1334,7 @@ func (r *Reviewer) Follow(ctx context.Context, prID, runID string, from int) (<-
 			}
 		}
 		from = max(next, from)
-		mine := func(e runEvent) bool { return e.PR == prID && e.Run == runID && e.Line >= from }
+		mine := func(e runEvent) bool { return e.PR == prID && e.Run == runID && e.Node == node && e.Line >= from }
 		// ponytail: polls the run's status; a finish signal on the subscription if a second's lag matters
 		check := time.NewTicker(followPoll)
 		defer check.Stop()
@@ -1230,7 +1345,7 @@ func (r *Reviewer) Follow(ctx context.Context, prID, runID string, from int) (<-
 					return
 				}
 			case <-check.C:
-				if r.running(prID, runID) {
+				if r.running(prID, runID, node) {
 					continue
 				}
 				for { // what the run printed last is already queued
@@ -1253,15 +1368,36 @@ func (r *Reviewer) Follow(ctx context.Context, prID, runID string, from int) (<-
 
 var followPoll = time.Second
 
-func (r *Reviewer) running(prID, runID string) bool {
+// running says the run, or its pipeline node, may still print.
+func (r *Reviewer) running(prID, runID, node string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, run := range r.st.Runs[prID] {
 		if run.ID == runID {
-			return run.Status == Running
+			return run.Status == Running && (node == "" || slices.ContainsFunc(run.Nodes, func(n NodeRun) bool {
+				return n.ID == node && (n.Status == NodePending || n.Status == Running)
+			}))
 		}
 	}
 	return false
+}
+
+// logDir is the directory holding the log of a run (node "") or of one of its pipeline nodes.
+func (r *Reviewer) logDir(prID, runID, node string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, run := range r.st.Runs[prID] {
+		if run.ID != runID {
+			continue
+		}
+		if node == "" {
+			return run.Dir, true
+		}
+		if slices.ContainsFunc(run.Nodes, func(n NodeRun) bool { return n.ID == node }) {
+			return nodeDir(run, node), true
+		}
+	}
+	return "", false
 }
 
 // finish stops the stack, releases the worktree, then records the outcome and
@@ -1290,6 +1426,7 @@ func (r *Reviewer) finish(run Run, status string, code int, err error, unlock fu
 	}
 	r.mu.Lock()
 	delete(r.active, id)
+	delete(r.wide, id)
 	r.mu.Unlock()
 	slog.Info("review finished", "pr", id, "run", run.ID, "status", status, "exit_code", code, "err", msg)
 	r.changed()

@@ -38,6 +38,9 @@ func TestWidth(t *testing.T) {
 	if got := Width(phase1(0)); got != 4 {
 		t.Errorf("phase-1 width = %d, want 4", got)
 	}
+	if got := Stages(phase1(0)); len(got) != 2 || !slices.Equal(got[0], []string{"a", "b", "c", "d"}) || !slices.Equal(got[1], []string{"synth"}) {
+		t.Errorf("phase-1 stages = %v", got)
+	}
 	chain := []Node{{ID: "a"}, {ID: "b", Needs: []string{"a"}}, {ID: "c", Needs: []string{"b"}}}
 	if got := Width(chain); got != 1 {
 		t.Errorf("chain width = %d, want 1", got)

@@ -553,7 +553,7 @@ func TestClaudeOutputStreamsAndIsRecorded(t *testing.T) {
 	if run.Claude == nil || run.Claude.SessionID != "s1" || run.Claude.NumTurns != 2 || run.Claude.CostUSD != 0.25 {
 		t.Fatalf("claude result = %+v", run.Claude)
 	}
-	evs, next, err := f.r.Events(refA.Key(), run.ID)
+	evs, next, err := f.r.Events(refA.Key(), run.ID, "")
 	// After Claude's output: what came of posting (here: a dry run).
 	if err != nil || len(evs) != 5 || evs[3].Kind != "result" || evs[1].Line != 1 || next != 4 ||
 		evs[4].Line != 3 || !strings.HasPrefix(evs[4].Text, "── sisyphus: not posted") {
@@ -1427,18 +1427,18 @@ func TestFollowSendsBacklogThenLiveThenCloses(t *testing.T) {
 	waitFor(t, "container start", f.started(1))
 	id, runID := f.containers()[0].ID, f.runs()[0].ID
 	f.rt.Print(id, "── sisyphus: claude ──\n")
-	waitFor(t, "backlog", func() bool { evs, _, _ := f.r.Events(refA.Key(), runID); return len(evs) == 1 })
+	waitFor(t, "backlog", func() bool { evs, _, _ := f.r.Events(refA.Key(), runID, ""); return len(evs) == 1 })
 
 	ctx := context.Background()
-	all, err := f.r.Follow(ctx, refA.Key(), runID, 0)
+	all, err := f.r.Follow(ctx, refA.Key(), runID, "", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	skip, err := f.r.Follow(ctx, refA.Key(), runID, 1)
+	skip, err := f.r.Follow(ctx, refA.Key(), runID, "", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.r.Follow(ctx, refA.Key(), "nope", 0); !errors.Is(err, ErrNoRun) {
+	if _, err := f.r.Follow(ctx, refA.Key(), "nope", "", 0); !errors.Is(err, ErrNoRun) {
 		t.Fatalf("unknown run: %v", err)
 	}
 	f.rt.Print(id, `{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the diff."}]}}`+"\n")
@@ -1462,7 +1462,7 @@ func TestFollowSendsBacklogThenLiveThenCloses(t *testing.T) {
 	if len(got) < 3 || got[0] != 0 || got[1] != 1 || !slices.IsSorted(got) {
 		t.Fatalf("lines = %v, want 0, 1, … in order", got)
 	}
-	_, next, _ := f.r.Events(refA.Key(), runID)
+	_, next, _ := f.r.Events(refA.Key(), runID, "")
 	if got[len(got)-1] != next-1 {
 		t.Fatalf("lines = %v, log ends at %d", got, next-1)
 	}

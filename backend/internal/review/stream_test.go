@@ -73,3 +73,14 @@ func TestParseLineCodexErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLineTokens(t *testing.T) {
+	for _, line := range []string{
+		`{"type":"result","subtype":"success","total_cost_usd":0.5,"usage":{"input_tokens":12,"output_tokens":34}}`,
+		`{"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":5,"output_tokens":34}}`,
+	} {
+		if _, res, _ := parseLine(0, line); res == nil || res.TokensIn != 12 || res.TokensOut != 34 {
+			t.Errorf("%s: result = %+v", line, res)
+		}
+	}
+}
