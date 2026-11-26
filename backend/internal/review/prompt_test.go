@@ -93,10 +93,15 @@ func TestRoleOutputs(t *testing.T) {
 		t.Errorf("normal uses the adversarial skill:\n%s", got)
 	}
 	syn := render("synthesize", "claude")
-	for _, want := range []string{"/sisyphus/inputs/", "/sisyphus/inputs/_meta/missing.json", "/out/review.json", "/out/synthesis.json", "10", "`normal`", "`codex-adv`"} {
+	for _, want := range []string{"/sisyphus/inputs/", "/sisyphus/inputs/_meta/missing.json", "/out/review.json", "/out/synthesis.json", "At most 10 inline comments", "`normal`", "`codex-adv`"} {
 		if !strings.Contains(syn, want) {
 			t.Errorf("synthesize missing %q:\n%s", want, syn)
 		}
+	}
+	capped := fixtureData()
+	capped.MaxComments = 3
+	if got, _ := renderRole("synthesize", "", capped); !strings.Contains(got, "At most 3 inline comments") {
+		t.Errorf("MaxComments 3 not rendered:\n%s", got)
 	}
 	codex := render("adversarial", "codex")
 	if !strings.Contains(codex, "Break, don't bless") || strings.Contains(codex, "Skill") || strings.Contains(codex, "user-skills:adversarial-review") {

@@ -40,16 +40,23 @@ type SourceRef struct {
 }
 
 func ReadFindings(outDir string) (*Findings, error) {
-	var f Findings
-	if err := readJSON(filepath.Join(outDir, "findings.json"), &f); err != nil {
+	var f *Findings
+	path := filepath.Join(outDir, "findings.json")
+	if err := readJSON(path, &f); err != nil {
 		return nil, err
 	}
-	return &f, nil
+	if f == nil {
+		return nil, fmt.Errorf("%s: null", path)
+	}
+	return f, nil
 }
 
 func ReadSynthesis(outDir string) ([]SynthesisEntry, error) {
 	var s []SynthesisEntry
-	return s, readJSON(filepath.Join(outDir, "synthesis.json"), &s)
+	if err := readJSON(filepath.Join(outDir, "synthesis.json"), &s); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func readJSON(path string, v any) error {

@@ -13,8 +13,8 @@ unproven. Green CI proves nothing. An empty review that lists its evidence is a 
    touches (architecture, test design, migrations). In fidesplus, check behaviour in fidesplus source,
    not OSS fides: fidesplus overlays some modules at the same path, so OSS fides can give the opposite
    answer.
-2. Base (full mode). `git rev-list --count HEAD..<base>` is 0 and `git merge-tree --write-tree <base> HEAD`
-   succeeds.
+2. Base (full mode, if the base ref is available). `git rev-list --count HEAD..<base>` is 0 and
+   `git merge-tree --write-tree <base> HEAD` succeeds.
 3. Attack. Full mode covers the whole diff. Delta mode covers the new commits only, but still report
    anything blocking you come across.
    - Recount every number the author gives yourself. Re-run their mutations and record the literal

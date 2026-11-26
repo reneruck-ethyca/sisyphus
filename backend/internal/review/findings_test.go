@@ -15,6 +15,14 @@ func TestReadFindings(t *testing.T) {
 	if _, err := ReadFindings(dir); err == nil {
 		t.Error("bad JSON should fail")
 	}
+	os.WriteFile(filepath.Join(dir, "findings.json"), []byte("null"), 0o644)
+	if _, err := ReadFindings(dir); err == nil {
+		t.Error("null should fail")
+	}
+	os.WriteFile(filepath.Join(dir, "findings.json"), []byte(`{"findings": []}`), 0o644)
+	if f, err := ReadFindings(dir); err != nil || len(f.Findings) != 0 {
+		t.Errorf("empty findings = %+v, %v", f, err)
+	}
 	os.WriteFile(filepath.Join(dir, "findings.json"), []byte(`{"summary": "s", "findings": [{"id": "f1", "severity": "high", "confidence": "medium",
 		"path": "a.go", "line": 42, "start_line": 40, "title": "t", "detail": "d", "evidence": "reasoned", "suggestion": "x"}]}`), 0o644)
 	f, err := ReadFindings(dir)
