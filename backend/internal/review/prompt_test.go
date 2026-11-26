@@ -46,3 +46,66 @@ func TestRenderPrompt(t *testing.T) {
 		t.Error("unknown field should fail")
 	}
 }
+
+func fixtureData() PromptData {
+	return PromptData{PR: tracker.Tracked{PRRef: refA, Title: "Fix it", HeadSHA: "abc123", URL: "https://x/1"}, Reason: "new", Workdir: "/fidesplus", Diff: "git diff base1...HEAD"}
+}
+
+func TestRoleReviewMatchesToday(t *testing.T) {
+	commits := fixtureData()
+	commits.Reason, commits.PreviousHead, commits.Stack, commits.Notes, commits.Related = "commits", "old999", true, "Check the specs.", "Related repo at /related."
+	for golden, d := range map[string]PromptData{"testdata/review-golden.md": fixtureData(), "testdata/review-golden-commits.md": commits} {
+		want, err := os.ReadFile(golden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := renderRole("review", "", d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s: role review differs from today's prompt:\n%s", golden, got)
+		}
+		if wrapped, _ := renderPrompt("", d); wrapped != got {
+			t.Errorf("renderPrompt differs from role review")
+		}
+	}
+}
+
+func TestRoleOutputs(t *testing.T) {
+	render := func(role, vendor string) string {
+		d := fixtureData()
+		d.Vendor = vendor
+		d.Inputs, d.Missing = []string{"normal", "adversarial"}, []string{"codex-adv"}
+		got, err := renderRole(role, "", d)
+		if err != nil {
+			t.Fatalf("%s/%s: %v", role, vendor, err)
+		}
+		return got
+	}
+	for _, role := range []string{"normal", "adversarial"} {
+		got := render(role, "claude")
+		if !strings.Contains(got, "/out/findings.json") || strings.Contains(got, "/out/review.json") {
+			t.Errorf("%s output:\n%s", role, got)
+		}
+	}
+	if got := render("normal", "claude"); strings.Contains(got, "adversarial-review") {
+		t.Errorf("normal uses the adversarial skill:\n%s", got)
+	}
+	syn := render("synthesize", "claude")
+	for _, want := range []string{"/sisyphus/inputs/", "/sisyphus/inputs/_meta/missing.json", "/out/review.json", "/out/synthesis.json", "10", "`normal`", "`codex-adv`"} {
+		if !strings.Contains(syn, want) {
+			t.Errorf("synthesize missing %q:\n%s", want, syn)
+		}
+	}
+	codex := render("adversarial", "codex")
+	if !strings.Contains(codex, "Break, don't bless") || strings.Contains(codex, "Skill") || strings.Contains(codex, "user-skills:adversarial-review") {
+		t.Errorf("codex adversarial:\n%s", codex)
+	}
+	if got := render("adversarial", "claude"); !strings.Contains(got, "user-skills:adversarial-review") || strings.Contains(got, "Break, don't bless") {
+		t.Errorf("claude adversarial:\n%s", got)
+	}
+	if _, err := renderRole("nope", "", fixtureData()); err == nil {
+		t.Error("unknown role should fail")
+	}
+}
