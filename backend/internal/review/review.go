@@ -1036,7 +1036,8 @@ func (r *Reviewer) tail(ctx context.Context, key string, run Run, node, cid stri
 		}
 		evs, res, w := parseLine(n, line)
 		if res != nil {
-			t.result = res
+			t.result = mergeResult(t.result, res)
+			res = t.result
 			if node == "" {
 				r.record(key, run.ID, func(x *Run) { x.Claude = res })
 			}

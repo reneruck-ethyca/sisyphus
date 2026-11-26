@@ -287,3 +287,13 @@ func (w *lineWriter) Flush() {
 		w.n++
 	}
 }
+
+// mergeResult keeps the latest result but sums token counts: Codex emits one
+// turn.completed per turn, where Claude emits a single result line.
+func mergeResult(prev, res *ClaudeResult) *ClaudeResult {
+	if prev != nil && res != nil {
+		res.TokensIn += prev.TokensIn
+		res.TokensOut += prev.TokensOut
+	}
+	return res
+}

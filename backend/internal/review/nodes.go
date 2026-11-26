@@ -247,8 +247,14 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 			x.Status, x.Error, x.Finished, x.Result, x.Stack = status, msg, time.Now(), res, stack
 			if res != nil {
 				x.Tokens.In, x.Tokens.Out, x.CostUSD = res.TokensIn, res.TokensOut, res.CostUSD
-				if price, ok := r.cfg.Prices[agent.Model]; ok && x.CostUSD == 0 {
-					x.CostUSD = (float64(res.TokensIn)*price.InputPerM + float64(res.TokensOut)*price.OutputPerM) / 1e6
+				if agent.Vendor == "codex" && x.CostUSD == 0 {
+					price, ok := r.cfg.Prices[agent.Model]
+					if !ok {
+						if _, seen := unpricedWarned.LoadOrStore(agent.Model, true); !seen {
+							slog.Warn("no price for Codex model; node cost is 0", "model", agent.Model)
+						}
+					}
+					x.CostUSD = cost(price, res.TokensIn, res.TokensOut)
 				}
 			}
 		})
@@ -484,4 +490,10 @@ func (r *Reviewer) stillRunning(runID string) bool {
 		}
 	}
 	return false
+}
+
+var unpricedWarned sync.Map
+
+func cost(p config.Price, in, out int) float64 {
+	return (float64(in)*p.InputPerM + float64(out)*p.OutputPerM) / 1e6
 }

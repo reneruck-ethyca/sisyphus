@@ -3,6 +3,8 @@ package review
 import (
 	"strings"
 	"testing"
+
+	"github.com/reneruck/sisyphus/internal/config"
 )
 
 func TestParseLine(t *testing.T) {
@@ -82,5 +84,20 @@ func TestParseLineTokens(t *testing.T) {
 		if _, res, _ := parseLine(0, line); res == nil || res.TokensIn != 12 || res.TokensOut != 34 {
 			t.Errorf("%s: result = %+v", line, res)
 		}
+	}
+}
+
+func TestCodexUsageCost(t *testing.T) {
+	line := `{"type":"turn.completed","usage":{"input_tokens":1000000,"output_tokens":500000}}`
+	var res *ClaudeResult
+	for range 2 {
+		_, r, _ := parseLine(0, line)
+		res = mergeResult(res, r)
+	}
+	if res.TokensIn != 2000000 || res.TokensOut != 1000000 {
+		t.Fatalf("two turns should sum: %+v", res)
+	}
+	if got := cost(config.Price{InputPerM: 2, OutputPerM: 8}, 1000000, 500000); got != 6.0 {
+		t.Errorf("cost = %v, want 6", got)
 	}
 }
