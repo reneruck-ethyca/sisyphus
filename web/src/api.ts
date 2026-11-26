@@ -21,6 +21,11 @@ export type Posted = { url?: string; event?: string; comments?: number; replies?
 export type ClaudeResult = { subtype: string; is_error: boolean; num_turns: number; cost_usd: number; duration_ms: number; error?: string };
 export type StackRun = { project: string; dir: string; offset?: number };
 
+export type NodeRun = {
+  id: string; status: string; agent: Agent; container?: string; error?: string;
+  started: string; finished: string; tokens: { in: number; out: number }; cost_usd?: number;
+};
+
 export type Run = {
   id: string;
   job: { pr: Tracked; agent: Agent; reason: string; attempt?: number };
@@ -28,6 +33,7 @@ export type Run = {
   started: string; finished: string; status: string; exit_code: number;
   error?: string; claude?: ClaudeResult; posted?: Posted; stack?: StackRun;
   post_note?: string; overdue?: boolean;
+  pipeline?: string; nodes?: NodeRun[];
 };
 
 export type PRStatus = { state: "" | "queued" | "running"; runs: Run[] | null; suggestions?: number };

@@ -264,7 +264,7 @@ func newReviewServer(t *testing.T) (*httptest.Server, *app.Service, review.Run) 
 
 // reviewServer starts one review against a real git worktree and a fake
 // container runtime; finish lets it complete, otherwise it's left running.
-func reviewServer(t *testing.T, finish bool) (*httptest.Server, *app.Service, review.Run) {
+func reviewServer(t *testing.T, finish bool, mutate ...func(*config.Review)) (*httptest.Server, *app.Service, review.Run) {
 	t.Helper()
 	_, clone := gittest.Setup(t)
 	head := gittest.Git(t, clone, "rev-parse", "HEAD")
@@ -272,9 +272,12 @@ func reviewServer(t *testing.T, finish bool) (*httptest.Server, *app.Service, re
 		testkit.RefA.Key(): {PRRef: testkit.RefA, State: "open", HeadSHA: head, RequestedReviewers: []string{"me"}}}}
 	cfg, tr := testkit.Tracker(t, gh, &tracker.Tracked{PRRef: testkit.RefA, HeadSHA: head, SyncedSHA: head, Worktree: clone})
 	rt := &container.Fake{}
-	rev, err := review.New(config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 5, Timeout: config.Duration{Duration: time.Minute}, MaxConcurrent: 1,
-		Repos: map[string]config.RepoReview{testkit.RefA.Repo: {Image: "img"}}},
-		rt, tr.Locks, t.TempDir())
+	rc := config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 5, Timeout: config.Duration{Duration: time.Minute}, MaxConcurrent: 1,
+		Repos: map[string]config.RepoReview{testkit.RefA.Repo: {Image: "img"}}}
+	for _, m := range mutate {
+		m(&rc)
+	}
+	rev, err := review.New(rc, rt, tr.Locks, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +292,7 @@ func reviewServer(t *testing.T, finish bool) (*httptest.Server, *app.Service, re
 		if time.Now().After(deadline) {
 			t.Fatal("review never finished")
 		}
-		if pr, _ := svc.PR(testkit.RefA.Key()); !finish && pr.Review.State == "running" && pr.Review.Latest().Container != "" {
+		if pr, _ := svc.PR(testkit.RefA.Key()); !finish && pr.Review.State == "running" && (pr.Review.Latest().Container != "" || len(pr.Review.Latest().Nodes) > 1) {
 			srv := httptest.NewServer(newHandler(hs))
 			t.Cleanup(srv.Close)
 			return srv, svc, *pr.Review.Latest()
@@ -361,6 +364,37 @@ func TestHTTPRunEventStream(t *testing.T) {
 	}
 	if !slices.Equal(kinds, []string{"text", "result", "output"}) { // output: what came of posting
 		t.Fatalf("streamed %q (line 0 should be skipped by from=1)", kinds)
+	}
+}
+
+func TestRunEventsNode(t *testing.T) {
+	srv, _, run := reviewServer(t, false, func(c *config.Review) {
+		c.Pipeline = "p"
+		c.Pipelines = map[string]config.Pipeline{"p": {Nodes: []config.PipelineNode{
+			{ID: "a", Prompt: "normal", Output: "findings"},
+			{ID: "b", Prompt: "synthesize", Output: "review", Needs: []string{"a"}},
+		}}}
+	})
+	api := srv.URL + "/api/prs/ethyca/a/1/runs/" + run.ID
+	for path, want := range map[string]int{
+		"/log":                  200, // no node: the run's own log
+		"/log?node=b":           200,
+		"/log?node=nope":        404,
+		"/events?node=b&from=0": 200,
+		"/events?node=nope":     404,
+		"/log?node=..%2F..":     404,
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		req, _ := http.NewRequestWithContext(ctx, "GET", api+path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		resp.Body.Close()
+		cancel()
+		if resp.StatusCode != want {
+			t.Errorf("%s = %d, want %d", path, resp.StatusCode, want)
+		}
 	}
 }
 

@@ -283,6 +283,8 @@ function AgentFold({ pr }: { pr: PRView }) {
   return <details class="fold" id="fold-agent"><summary>Review agent
     <span class="muted">{pr.agent.vendor} · {pr.agent.model}{pr.agent.effort && ` · ${pr.agent.effort}`}{pr.overrides_agent ? " · this PR override" : " · app default"}</span>
   </summary><div>
+    {pr.overrides_agent && (() => { const p = pr.review.runs?.[0]?.pipeline; return p && p !== "single"; })() &&
+      <p class="notice">This PR's agent override is ignored while the repo reviews with a multi-node pipeline; each node uses its own agent.</p>}
     <form onSubmit={save}>
       <label><input type="checkbox" checked={inherit} onChange={(e) => setInherit(e.currentTarget.checked)} /> Use the app-wide default</label>
       {select("vendor", "Vendor", ["claude", "codex"])}
@@ -317,19 +319,23 @@ function RunPage({ status: s, pr, runs, runID, archive }: { status: Status; pr: 
   useTick();
   const run = runs.find((r) => r.id === runID);
   const files = `/api/prs/${pr.repo}/${pr.number}/runs/${runID}`;
-  const log = useFetch<RunLog>(run ? `${files}/log` : "", runID + run?.status);
+  const [node, setNode] = useState("");
+  const nodes = (run?.nodes?.length ?? 0) > 1 ? run!.nodes! : [];
+  const nodeRun = nodes.find((n) => n.id === node);
+  const q = node ? `node=${encodeURIComponent(node)}&` : "";
+  const log = useFetch<RunLog>(run ? `${files}/log${node ? `?${q}` : ""}` : "", runID + run?.status + nodeRun?.status + node);
   const rf = useReviewFile(pr.id, run);
   const [live, setLive] = useState<ReviewEvent[]>([]);
   const [shown, setShown] = useState<Record<Filter, boolean>>({ text: true, tools: true, other: false });
   const setup = useRef<HTMLPreElement>(null);
-  const running = run?.status === "running";
+  const running = (nodeRun ?? run)?.status === "running";
 
   // A newly loaded log already holds what was streamed so far.
   useEffect(() => setLive([]), [log.data]);
   // Follow a running run from where the loaded log ends; a finished one is all in the log.
   useEffect(() => {
     if (!running || !log.data) return;
-    const src = stream(`${files}/events?from=${log.data.next}`);
+    const src = stream(`${files}/events?${q}from=${log.data.next}`);
     src.onopen = () => setLive([]); // a reconnect resends everything from ?from= on
     src.onmessage = (m) => {
       const follow = innerHeight + scrollY >= document.body.scrollHeight - 40;
@@ -338,7 +344,7 @@ function RunPage({ status: s, pr, runs, runID, archive }: { status: Status; pr: 
     };
     src.addEventListener("done", () => unstream(src));
     return () => unstream(src);
-  }, [running, log.data]);
+  }, [running, log.data, node]);
   useEffect(() => { if (setup.current) setup.current.scrollTop = setup.current.scrollHeight; }, [live.length]);
 
   if (!run) return <NotFound what="run" />;
@@ -369,8 +375,21 @@ function RunPage({ status: s, pr, runs, runID, archive }: { status: Status; pr: 
       <div class="card-b review-body"><Md text={rf.data.body} /></div>
     </section>}
 
+    {nodes.length > 0 && <section class="card" aria-labelledby="nodes">
+      <div class="card-h"><h2 id="nodes">Pipeline {run.pipeline}</h2></div>
+      <table><thead><tr><th>Node</th><th>Agent</th><th>Status</th><th>Time</th><th>Cost</th></tr></thead><tbody>
+        <tr class={node === "" ? "sel" : ""}><td colSpan={5}><button class="linkbtn" aria-pressed={node === ""} onClick={() => setNode("")}>Whole run</button></td></tr>
+        {nodes.map((n) => <tr key={n.id} class={node === n.id ? "sel" : ""}>
+          <td><button class="linkbtn" aria-pressed={node === n.id} onClick={() => setNode(n.id)}>{n.id}</button></td>
+          <td>{n.agent.vendor} · {n.agent.model}</td>
+          <td>{n.status}{n.error && <span class="err"> {n.error}</span>}</td>
+          <td>{isZero(n.started) ? "" : dur(n)}</td>
+          <td>{n.cost_usd ? `$${n.cost_usd.toFixed(2)}` : ""}</td></tr>)}
+      </tbody></table>
+    </section>}
+
     <details class="fold" id="fold-setup" open={running}><summary>Setup
-      <span class="muted">{output.length} lines of output{run.stack && <> · stack <code>{run.stack.project}</code>{!!run.stack.offset && `, PORT_OFFSET ${run.stack.offset}`}</>}</span></summary>
+      <span class="muted">{node && `${node} · `}{output.length} lines of output{run.stack && <> · stack <code>{run.stack.project}</code>{!!run.stack.offset && `, PORT_OFFSET ${run.stack.offset}`}</>}</span></summary>
       <pre class="setup" ref={setup}>{output.map((e) => e.text + "\n").join("")}</pre>
     </details>
 

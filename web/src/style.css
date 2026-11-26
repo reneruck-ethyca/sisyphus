@@ -426,3 +426,4 @@ main.wide { max-width: 1220px; }
 .mermaid-block { margin-bottom: 16px; }
 .mermaid-block details summary { font-size: 12px; color: var(--muted); cursor: pointer; }
 .mermaid-error { padding: 8px 12px; border-radius: 6px; background: var(--changes-bg); color: var(--changes); white-space: pre-wrap; }
+.sel { background: var(--live-bg); }

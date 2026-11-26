@@ -67,7 +67,7 @@ const reasons: Record<string, string> = { new: "PR first seen", commits: "new co
 export const reason = (r: string) => reasons[r] || r;
 
 // dur is how long a run took, or has been running.
-export function dur(r: Run, now = Date.now()): string {
+export function dur(r: Pick<Run, "status" | "started" | "finished">, now = Date.now()): string {
   const end = r.status === "running" || isZero(r.finished) ? now : new Date(r.finished).getTime();
   const s = Math.round((end - new Date(r.started).getTime()) / 1000);
   if (s < 60) return `${s} s`;
