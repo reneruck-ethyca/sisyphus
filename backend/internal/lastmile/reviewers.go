@@ -180,7 +180,7 @@ func (m *Manager) askBot(ctx context.Context, h *Handoff, ref github.PRRef, bot 
 	return nil
 }
 
-// markReady takes a draft out of draft as soon as TLM has the PR: CI runs on drafts
+// markReady takes a draft out of draft the first time TLM sees it: CI runs on drafts
 // all the same, so holding humans back gains nothing.
 func (m *Manager) markReady(ctx context.Context, h *Handoff, ref github.PRRef, s *Snapshot) error {
 	if err := m.GH.MarkReady(ctx, ref); err != nil {

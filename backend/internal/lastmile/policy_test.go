@@ -183,7 +183,7 @@ func TestShadowLogChangeOnlyAndHourly(t *testing.T) {
 	}
 }
 
-func TestShadowOff(t *testing.T) {
+func TestShadowOffAndDraft(t *testing.T) {
 	t.Parallel()
 	// merge=off: the verdict is kept for the UI, nothing is logged.
 	m, gh, _, id := opened(t, Request{Reviewers: []string{"carol"}})
@@ -191,6 +191,14 @@ func TestShadowOff(t *testing.T) {
 	m.tick(context.Background())
 	if h := m.must(t, id); h.Shadow == nil || shadowLines(t, m) != nil {
 		t.Errorf("off: shadow %+v, lines %v", h.Shadow, shadowLines(t, m))
+	}
+	// A PR a person put back in draft is not evaluated.
+	m, gh, _, id = opened(t, Request{Autonomy: "merge=shadow"})
+	m.set(t, id, func(h *Handoff) { h.ReadyAt = time.Now() })
+	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", Draft: true, HeadSHA: "h", Author: "me"}
+	m.tick(context.Background())
+	if h := m.must(t, id); h.Shadow != nil || shadowLines(t, m) != nil {
+		t.Errorf("draft: shadow %+v", h.Shadow)
 	}
 }
 

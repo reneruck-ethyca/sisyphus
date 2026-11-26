@@ -258,7 +258,7 @@ func (m *Manager) follow(ctx context.Context, h *Handoff) error {
 			h.EscalatedBy = TriggerCI
 		}
 	}
-	if s.Draft {
+	if s.Draft && h.ReadyAt.IsZero() { // once: a PR a person put back in draft stays there, unmerged
 		if err := m.markReady(ctx, h, ref, &s); err != nil {
 			return err
 		}

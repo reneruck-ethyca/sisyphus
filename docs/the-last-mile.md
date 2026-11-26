@@ -305,7 +305,8 @@ Human reviewers come from the first source that has any:
    topped up.
 3. nobody, with a dashboard warning (not when the PR already has humans)
 
-**When.** TLM opens every PR ready for review, and marks an adopted draft ready on its first tick. ethycabot
+**When.** TLM opens every PR ready for review, and marks an adopted draft ready on its first tick. That
+happens once: a PR a person later puts back in draft stays a draft, and isn't merged or auto-merged. ethycabot
 and the humans are requested at once; humans already on the PR count, so it is only topped up. Then the
 normal loop: CI green, the bot's feedback (at most 3 review-agent rounds on the bot's feedback alone,
 `maxBotRounds`), the humans'.
@@ -868,4 +869,5 @@ None right now.
   reviewed the head and CI was green, on the assumption that drafts saved CI runs. CI runs on drafts all the
   same, so the phase only delayed human review: PRs now open ready, an adopted draft is marked ready on its
   first tick, and bot and humans are requested together. The bot is no longer re-asked on each new head (that
-  lived in the draft phase); the 3-round cap on bot-only feedback stays.
+  lived in the draft phase); the 3-round cap on bot-only feedback stays. Marking ready happens once, so a PR a
+  person puts back in draft stays there and isn't merged.
