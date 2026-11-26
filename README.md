@@ -349,9 +349,8 @@ merge verdict); `/lastmile/shadow` is the shadow merge report (verdict vs what t
 and `/lastmile/shadow?handoff={id}` or `?pr=owner/repo%23n` adds that PR's verdict history. The overview shows
 a line when handoffs need you.
 
-Reviewers: TLM opens every PR as a draft and requests the bot (`lastmile.bot_reviewer`) at once. A draft
-goes ready when CI is green and the bot has reviewed its head (or had 3 rounds of fixes, or stayed quiet for
-30 minutes); a PR adopted as ready skips that. Humans are requested once the PR is ready, from `--reviewers` as
+Reviewers: TLM opens every PR ready for review (an adopted draft is marked ready at once) and requests the
+bot (`lastmile.bot_reviewer`) and the humans together. Humans come from `--reviewers` as
 given, else `lastmile.reviewers` (per-repo override, `count`, round-robin skipping the PR author, the cursor
 kept in `lastmile.json`), else nobody and a warning. After that GitHub decides: whoever a human removes is
 never re-added, reviewers a human adds are left alone. `PUT /api/handoffs/{id}/reviewers` (a JSON list, or

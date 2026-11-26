@@ -156,15 +156,6 @@ func TestMergeNativeIgnoresEvaluator(t *testing.T) {
 	if h := m.must(t, id); !slices.Equal(gh.AutoMerged, []string{"PR_7"}) || !h.AutoMergeSet || h.State != StateCIRunning {
 		t.Fatalf("auto-merged %v, handoff %s set %v", gh.AutoMerged, h.State, h.AutoMergeSet)
 	}
-
-	// A draft can't have auto-merge.
-	m, gh, _, _ = opened(t, Request{Autonomy: "merge=auto"})
-	p.Draft = true
-	gh.Snapshots[prRef.Key()] = p
-	m.tick(context.Background())
-	if len(gh.AutoMerged) != 0 {
-		t.Errorf("draft: auto-merged %v", gh.AutoMerged)
-	}
 }
 
 func TestMergeOffDisablesOwnAutoMerge(t *testing.T) {

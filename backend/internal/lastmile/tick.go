@@ -122,9 +122,8 @@ func prBody(ctx context.Context, h Handoff) string {
 	return b
 }
 
-// openPR pushes the branch and opens the PR as a draft, or adopts the one already
-// open for the branch: a crash between the two must not open a second PR. A draft
-// goes ready once the bot has had its say and CI is green (draftStep).
+// openPR pushes the branch and opens the PR ready for review, or adopts the one
+// already open for the branch: a crash between the two must not open a second PR.
 func (m *Manager) openPR(ctx context.Context, h *Handoff) error {
 	if _, err := m.lockedGit(ctx, *h, "push", "-u", "origin", h.Branch); err != nil {
 		return err
@@ -136,7 +135,7 @@ func (m *Manager) openPR(ctx context.Context, h *Handoff) error {
 	if !found {
 		body := prBody(ctx, *h)
 		if ref, err = m.GH.CreatePR(ctx, h.Repo, github.NewPR{Base: h.Base, Head: h.Branch, Title: prTitle(h.Title, h.Jira),
-			Body: body, Draft: true, Labels: h.Labels}); err != nil {
+			Body: body, Labels: h.Labels}); err != nil {
 			return err
 		}
 		h.LastBodyWritten = body
@@ -260,7 +259,7 @@ func (m *Manager) follow(ctx context.Context, h *Handoff) error {
 		}
 	}
 	if s.Draft {
-		if err := m.draftStep(ctx, h, ref, p, &s, state); err != nil {
+		if err := m.markReady(ctx, h, ref, &s); err != nil {
 			return err
 		}
 	}

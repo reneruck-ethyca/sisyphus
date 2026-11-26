@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/reneruck/sisyphus/internal/github"
 )
@@ -161,12 +160,8 @@ func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.P
 	return nil
 }
 
-// maxBotRounds caps the review agent rounds spent on the bot's feedback alone;
-// botWait is how long a draft waits for the bot to review its head.
-const (
-	maxBotRounds = 3
-	botWait      = 30 * time.Minute
-)
+// maxBotRounds caps the review agent rounds spent on the bot's feedback alone.
+const maxBotRounds = 3
 
 // bot is the bot reviewer for s's PR, or "" when there is none (none set, or it wrote the PR).
 func (m *Manager) bot(s Snapshot) string {
@@ -176,59 +171,23 @@ func (m *Manager) bot(s Snapshot) string {
 	return ""
 }
 
-// askBot requests a review from bot and starts the wait for it.
+// askBot requests a review from bot.
 func (m *Manager) askBot(ctx context.Context, h *Handoff, ref github.PRRef, bot string) error {
 	if err := m.GH.EditPR(ctx, ref, github.PREdit{AddReviewers: []string{bot}}); err != nil {
 		return fmt.Errorf("requesting %s: %w", bot, err)
 	}
 	h.Requested = union(h.Requested, bot)
-	h.BotAsked = m.now()
 	return nil
 }
 
-// draftStep moves a draft PR towards ready (design §6): a ready PR means ready for
-// human review, so the bot reviews first, its feedback is fixed (maxBotRounds at
-// most), and the PR goes ready once CI is green and no agent is at work. A head the
-// bot hasn't seen is put to it again; a bot that stays quiet for botWait is passed
-// over. state is what the tick computed so far.
-func (m *Manager) draftStep(ctx context.Context, h *Handoff, ref github.PRRef, p github.PRSnapshot, s *Snapshot, state string) error {
-	bot := m.bot(*s)
-	if bot != "" && !h.BotRequested {
-		return nil // requestReviewers asks for it this tick
-	}
-	reviewed := bot != "" && slices.ContainsFunc(p.Reviews, func(r github.SnapReview) bool {
-		return strings.EqualFold(r.User, bot) && r.CommitSHA == s.Head
-	})
-	if reviewed {
-		h.BotAsked = time.Time{}
-	}
-	quiet := !h.BotAsked.IsZero() && m.now().Sub(h.BotAsked) >= botWait
-	done := bot == "" || reviewed || quiet || h.BotRounds >= maxBotRounds
-	if !done && h.BotAsked.IsZero() { // the head moved on since the bot's last review
-		if err := m.askBot(ctx, h, ref, bot); err != nil {
-			return err
-		}
-		logEvent(h, m.now(), "reviewer", "asked "+bot+" to review the new head")
-		return nil
-	}
-	if !done || s.CI != CIGreen || state == StateFeedback || state == StateNeedsHuman {
-		return nil
-	}
+// markReady takes a draft out of draft as soon as TLM has the PR: CI runs on drafts
+// all the same, so holding humans back gains nothing.
+func (m *Manager) markReady(ctx context.Context, h *Handoff, ref github.PRRef, s *Snapshot) error {
 	if err := m.GH.MarkReady(ctx, ref); err != nil {
 		return err
 	}
 	s.Draft, h.ReadyAt = false, m.now()
-	why := "CI green"
-	switch {
-	case bot == "":
-	case reviewed:
-		why += ", " + bot + " reviewed"
-	case h.BotRounds >= maxBotRounds:
-		why += fmt.Sprintf(", %d rounds on %s's feedback", h.BotRounds, bot)
-	default:
-		why += fmt.Sprintf(", no review from %s in %s", bot, botWait)
-	}
-	logEvent(h, m.now(), "ready", "marked ready for review: "+why)
+	logEvent(h, m.now(), "ready", "marked ready for review")
 	return nil
 }
 

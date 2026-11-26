@@ -79,7 +79,7 @@ func TestOpenPR(t *testing.T) {
 		t.Fatalf("created %d PRs", len(gh.Created))
 	}
 	c := gh.Created[0]
-	if c.Title != "ENG-12: Do it" || c.Body != "## Steps" || !c.Draft || c.Head != "feature/x" || c.Base != "main" || !reflect.DeepEqual(c.Labels, []string{"a"}) {
+	if c.Title != "ENG-12: Do it" || c.Body != "## Steps" || c.Draft || c.Head != "feature/x" || c.Base != "main" || !reflect.DeepEqual(c.Labels, []string{"a"}) {
 		t.Errorf("created = %+v", c)
 	}
 	if got.State != StatePROpen || got.PRNumber != 7 || got.PRURL != "https://github.com/ethyca/fidesplus/pull/7" || got.LastBodyWritten != "## Steps" ||
@@ -179,16 +179,9 @@ func TestLifecycle(t *testing.T) {
 	gh.Snapshots[prRef.Key()] = snap
 	tick := func() Handoff { m.tick(context.Background()); return m.must(t, id) }
 
-	// A draft gets the bot first; the humans only once it is ready.
+	// A draft goes ready at once, and the bot and the humans are asked.
 	h := tick()
-	if len(gh.Ready) != 0 || h.State != StateCIGreen || !h.BotRequested || h.HumansRequested || h.BotAsked.IsZero() {
-		t.Fatalf("draft: ready %v, handoff %+v", gh.Ready, h)
-	}
-	// The bot reviewed the head and CI is green: ready, and the humans are asked.
-	snap.Reviews = []github.SnapReview{{User: "ethycabot", State: "COMMENTED", CommitSHA: "h"}}
-	gh.Snapshots[prRef.Key()] = snap
-	h = tick()
-	if len(gh.Ready) != 1 || !h.HumansRequested || !h.BotAsked.IsZero() || !reflect.DeepEqual(h.Requested, []string{"ethycabot", "carol"}) {
+	if len(gh.Ready) != 1 || !h.HumansRequested || !reflect.DeepEqual(h.Requested, []string{"ethycabot", "carol"}) || h.ReadyAt.IsZero() {
 		t.Fatalf("ready: ready %v, handoff %+v", gh.Ready, h)
 	}
 	if len(gh.Edits) != 2 || !reflect.DeepEqual(gh.Edits[0].AddReviewers, []string{"ethycabot"}) || !reflect.DeepEqual(gh.Edits[1].AddReviewers, []string{"carol"}) {
@@ -246,74 +239,6 @@ func TestCancelledChecksAreRerun(t *testing.T) {
 	m.tick(context.Background())
 	if h := m.must(t, id); !slices.Equal(gh.Reruns, []int64{5}) || h.State != StateCIRunning {
 		t.Errorf("reruns %v, handoff %+v", gh.Reruns, h)
-	}
-}
-
-func TestDraftWaitsForBot(t *testing.T) {
-	t.Parallel()
-	m, gh, _, id := opened(t, Request{Reviewers: []string{"carol"}})
-	snap := github.PRSnapshot{State: "OPEN", HeadSHA: "h", Author: "me", Draft: true, Checks: []github.Check{chk("a", "IN_PROGRESS", "")}}
-	gh.Snapshots[prRef.Key()] = snap
-	tick := func() Handoff { m.tick(context.Background()); return m.must(t, id) }
-	asked := func() int {
-		n := 0
-		for _, e := range gh.Edits {
-			if slices.Contains(e.AddReviewers, "ethycabot") {
-				n++
-			}
-		}
-		return n
-	}
-	tick()
-	// Reviewed while CI runs: not ready yet.
-	snap.Reviews = []github.SnapReview{{User: "ethycabot", State: "COMMENTED", CommitSHA: "h"}}
-	gh.Snapshots[prRef.Key()] = snap
-	if h := tick(); len(gh.Ready) != 0 || !h.BotAsked.IsZero() || asked() != 1 {
-		t.Fatalf("pending: ready %v asked %d %+v", gh.Ready, asked(), h)
-	}
-	// A new head the bot hasn't seen is put to it again, once.
-	snap.HeadSHA = "h2"
-	gh.Snapshots[prRef.Key()] = snap
-	tick()
-	if h := tick(); asked() != 2 || h.BotAsked.IsZero() || len(gh.Ready) != 0 || !strings.Contains(eventKinds(h), "reviewer") {
-		t.Fatalf("new head: asked %d %+v", asked(), h)
-	}
-	// Green, but the bot is quiet: ready once botWait has passed, not before.
-	snap.Checks = []github.Check{chk("a", "COMPLETED", "SUCCESS")}
-	gh.Snapshots[prRef.Key()] = snap
-	if tick(); len(gh.Ready) != 0 {
-		t.Fatal("ready before the bot had its say")
-	}
-	m.now = func() time.Time { return time.Now().Add(botWait) }
-	h := tick()
-	if len(gh.Ready) != 1 || !h.HumansRequested || !strings.Contains(h.Events[len(h.Events)-1].Text+h.Events[len(h.Events)-2].Text, "no review from ethycabot") {
-		t.Errorf("quiet bot: ready %v %+v", gh.Ready, h.Events)
-	}
-}
-
-func TestDraftGoesReady(t *testing.T) {
-	t.Parallel()
-	green := github.PRSnapshot{State: "OPEN", HeadSHA: "h", Author: "me", Draft: true, Checks: []github.Check{chk("a", "COMPLETED", "SUCCESS")}}
-	cases := []struct {
-		name  string
-		setup func(m *Manager, h *Handoff)
-		ticks int
-	}{
-		{"no bot reviewer", func(m *Manager, h *Handoff) { m.cfg.LastMile.BotReviewer = "" }, 1},
-		{"bot rounds used up", func(m *Manager, h *Handoff) { h.BotRounds = maxBotRounds }, 2}, // the first tick asks the bot
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			m, gh, _, id := opened(t, Request{Reviewers: []string{"carol"}})
-			m.set(t, id, func(h *Handoff) { c.setup(m, h) })
-			gh.Snapshots[prRef.Key()] = green
-			for range c.ticks {
-				m.tick(context.Background())
-			}
-			if h := m.must(t, id); len(gh.Ready) != 1 || !h.HumansRequested {
-				t.Errorf("ready %v, handoff %+v", gh.Ready, h)
-			}
-		})
 	}
 }
 
@@ -595,17 +520,17 @@ func TestTickWaitsForGitHubToSeeAPush(t *testing.T) {
 	}
 }
 
-// A draft's humans aren't requested yet, but whoever the PR already has is listed.
-func TestDraftListsReviewersOnThePR(t *testing.T) {
+// An edit not applied yet is listed with whoever the PR already has.
+func TestPendingEditListsReviewersOnThePR(t *testing.T) {
 	t.Parallel()
-	m, gh, _, id := opened(t, Request{})
-	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", Author: "me", Draft: true, HeadSHA: "new",
-		RequestedUsers: []string{"ethycabot"}, Reviews: []github.SnapReview{{User: "erin", State: "APPROVED", CommitSHA: "old"}}}
+	m, gh, _, id := opened(t, Request{Reviewers: []string{"bob"}})
+	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", Author: "me", HeadSHA: "new",
+		RequestedUsers: []string{"ethycabot", "bob"}, Reviews: []github.SnapReview{{User: "erin", State: "APPROVED", CommitSHA: "old"}}}
 	m.tick(context.Background())
-	if h := m.must(t, id); h.HumansRequested {
-		t.Fatalf("humans requested on a draft: %+v", h)
+	if _, err := m.SetReviewers(id, []string{"carol"}); err != nil {
+		t.Fatal(err)
 	}
-	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"ethycabot", "erin"}) {
+	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"carol", "ethycabot", "bob", "erin"}) {
 		t.Errorf("reviewing = %v", v[0].Reviewing)
 	}
 }

@@ -152,13 +152,12 @@ type Handoff struct {
 	AsyncMergeAt   time.Time `json:"async_merge_at,omitzero"`
 
 	// Reviewer bookkeeping (design §6): GitHub is the source of truth after the first request.
-	BotRequested     bool      `json:"bot_requested,omitempty"`     // the bot reviewer was requested, once
-	HumansRequested  bool      `json:"humans_requested,omitempty"`  // the humans were requested, once
-	BotAsked         time.Time `json:"bot_asked,omitzero"`          // the bot was (re)requested and hasn't reviewed the head since
-	BotRounds        int       `json:"bot_rounds,omitempty"`        // review agent rounds spent on the bot's feedback alone
-	Requested        []string  `json:"requested,omitempty"`         // everyone TLM requested
-	Removed          []string  `json:"removed,omitempty"`           // requested by TLM, removed on GitHub by a human
-	ReviewersPending bool      `json:"reviewers_pending,omitempty"` // a reviewer edit waits to be applied on GitHub
+	BotRequested     bool     `json:"bot_requested,omitempty"`     // the bot reviewer was requested, once
+	HumansRequested  bool     `json:"humans_requested,omitempty"`  // the humans were requested, once
+	BotRounds        int      `json:"bot_rounds,omitempty"`        // review agent rounds spent on the bot's feedback alone
+	Requested        []string `json:"requested,omitempty"`         // everyone TLM requested
+	Removed          []string `json:"removed,omitempty"`           // requested by TLM, removed on GitHub by a human
+	ReviewersPending bool     `json:"reviewers_pending,omitempty"` // a reviewer edit waits to be applied on GitHub
 
 	// Review inbox bookkeeping (design §4, §5).
 	Cursor       Cursor   `json:"cursor"`                  // what the review agent has been handed

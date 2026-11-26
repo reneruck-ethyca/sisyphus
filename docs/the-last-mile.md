@@ -136,7 +136,7 @@ closed by a human ──→ closed ✖
 - rebases when the base moved and `merge-tree` reports no conflict, and when someone asked for it: the
   dashboard's Rebase button, or a fix or review agent's `"rebase": true` in its result (conflicts go to the
   conflict agent with fix-ci, else to a human)
-- moves a draft PR to ready once the bot has reviewed it and CI is green (§6)
+- marks an adopted draft PR ready at once (§6)
 - requests reviewers (once, see §6) and re-requests after addressing their feedback
 
 **Review feedback comes before CI.** New feedback starts the review agent whatever CI says, pending or
@@ -305,19 +305,13 @@ Human reviewers come from the first source that has any:
    topped up.
 3. nobody, with a dashboard warning (not when the PR already has humans)
 
-**When.** A ready PR means "ready for human review", so TLM opens every PR as a draft and the bot goes
-first. Which path a handoff takes depends on the PR it finds:
-- **No PR, or a draft PR.** TLM opens the PR as a draft (or adopts the draft) and requests ethycabot at
-  once. It gets CI green and addresses ethycabot's reviews, at most 3 review-agent rounds on the bot's
-  feedback alone (`maxBotRounds`); after a push the bot is asked to review the new head. Once CI is green,
-  no agent is at work and the bot has reviewed the head (or the 3 rounds are spent, or it stayed quiet
-  for 30 minutes), TLM marks the PR ready and requests the humans. From there it is the normal loop.
-- **A ready PR.** ethycabot and the humans are requested at once; humans already on the PR count, so it
-  is only topped up. Then the normal loop: CI green, the bot's feedback (same 3-round cap), the humans'.
+**When.** TLM opens every PR ready for review, and marks an adopted draft ready on its first tick. ethycabot
+and the humans are requested at once; humans already on the PR count, so it is only topped up. Then the
+normal loop: CI green, the bot's feedback (at most 3 review-agent rounds on the bot's feedback alone,
+`maxBotRounds`), the humans'.
 
 Bot feedback past its 3 rounds is left on the PR for the humans: it neither escalates nor uses up the
-human feedback rounds (`max_fix_rounds`). fidesplus runs CI on drafts, so the draft phase doesn't save
-CI runs; it keeps humans out until the bot's findings are dealt with. After the first request,
+human feedback rounds (`max_fix_rounds`). After the first request,
 **GitHub is the source of truth**:
 - TLM records the set it requested.
 - Someone a human removed on GitHub is never re-added.
@@ -331,8 +325,7 @@ the planned set; afterwards TLM applies the difference against the PR's humans (
 whoever added them: someone not on the PR is requested, someone requested and not in the list comes off.
 Editing reviewers on GitHub works too, by the rule above.
 
-The dashboard shows everyone the PR has as a reviewer (requested or approved, the bot included, from the
-first snapshot on, drafts too) as one row of pills, with no distinction by who added them. Each
+The dashboard shows everyone the PR has as a reviewer (requested or approved, the bot included) as one row of pills, with no distinction by who added them. Each
 has an × that removes it, except the bot (TLM asks for it itself, so an edit never adds or drops it) and
 anyone who already reviewed (GitHub can't un-request a given review); an approver of the current head is a green pill with a check. Reviewers are added from a dropdown of the org's
 members, fetched from GitHub once and cached in the state dir (`org-members.json`; `GET
@@ -871,3 +864,8 @@ None right now.
   eastandwestwind: the view listed only the planned humans until TLM requested them, and left bots out. The
   reviewers box now lists the PR's reviewers, bot included, from the first snapshot, plus any planned or pending
   edit. Edits leave the bot alone, and the initial request skips whoever already reviewed.
+- **2026-11-26:** §6: no draft phase. TLM used to open PRs as drafts and hold the humans back until the bot had
+  reviewed the head and CI was green, on the assumption that drafts saved CI runs. CI runs on drafts all the
+  same, so the phase only delayed human review: PRs now open ready, an adopted draft is marked ready on its
+  first tick, and bot and humans are requested together. The bot is no longer re-asked on each new head (that
+  lived in the draft phase); the 3-round cap on bot-only feedback stays.
