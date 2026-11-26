@@ -64,7 +64,7 @@ function ReviewersCard({ v }: { v: HandoffView }) {
   useEffect(() => { (members ??= get<string[]>("/api/org/members")).then((x) => setAll(Array.isArray(x) ? x : []), (e) => { members = undefined; setErr((e as Error).message); }); }, []);
   const on = v.reviewing ?? [];
   const approvals = v.snapshot?.approvals ?? [];
-  const approved = (u: string) => approvals.some((a) => a.user === u && !a.stale);
+  const approved = (u: string) => approvals.find((a) => a.user === u); // stale too: GitHub still counts it
   // No ×: the bot is TLM's to ask, and a given review can't be un-requested.
   const fixed = (u: string) => u === v.bot || approvals.some((a) => a.user === u);
   const save = async (list: string[]) => {
@@ -78,7 +78,7 @@ function ReviewersCard({ v }: { v: HandoffView }) {
   const add = (u: string) => { if (!on.includes(u)) save([...on, u]); };
   return <section><h2>Reviewers</h2>
     <div class="card card-b">
-      <p class="rvs">{on.length ? on.map((u) => approved(u) ? <span key={u} class="rv ok">✓ {u}</span>
+      <p class="rvs">{on.length ? on.map((u) => approved(u) ? <span key={u} class="rv ok" title={approved(u)!.stale ? "approved an earlier commit" : "approved"}>✓ {u}</span>
         : fixed(u) ? <span key={u} class="rv">{u}</span>
         : <span key={u} class="rv">{u}<button type="button" class="x" aria-label={`Remove ${u}`} onClick={() => save(on.filter((x) => x !== u))}>×</button></span>)
         : <span class="muted">nobody yet</span>}</p>

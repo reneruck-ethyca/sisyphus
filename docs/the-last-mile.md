@@ -328,7 +328,8 @@ Editing reviewers on GitHub works too, by the rule above.
 
 The dashboard shows everyone the PR has as a reviewer (requested or approved, the bot included) as one row of pills, with no distinction by who added them. Each
 has an × that removes it, except the bot (TLM asks for it itself, so an edit never adds or drops it) and
-anyone who already reviewed (GitHub can't un-request a given review); an approver of the current head is a green pill with a check. Reviewers are added from a dropdown of the org's
+anyone who already reviewed (GitHub can't un-request a given review); an approver is a green pill with a check, of an earlier commit
+too (GitHub still counts it; the tooltip says so). Reviewers are added from a dropdown of the org's
 members, fetched from GitHub once and cached in the state dir (`org-members.json`; `GET
 /api/org/members?refresh=1` fetches them again).
 
@@ -871,3 +872,5 @@ None right now.
   first tick, and bot and humans are requested together. The bot is no longer re-asked on each new head (that
   lived in the draft phase); the 3-round cap on bot-only feedback stays. Marking ready happens once, so a PR a
   person puts back in draft stays there and isn't merged.
+- **2026-11-26:** Approvers are green whatever commit they approved: fidesplus keeps approvals across pushes, so
+  "current head only" left every real approval plain.
