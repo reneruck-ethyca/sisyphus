@@ -27,8 +27,8 @@ export function HandoffMain({ v }: { v: HandoffView }) {
         {!dirty && v.reason && <p class={"notice" + (v.state !== "needs-human" ? " quiet" : "")}>{v.reason}{v.state === "needs-human" && <>{" "}<ApprovalNote v={v} /></>}</p>}
         {v.error && <p class="err">{v.error}</p>}{v.warning && <p class="muted">{v.warning}</p>}
         {dirty ? <DirtyPanel key={v.id + ":" + v.dirty_hash} v={v} d={dirty} /> : <>
-          {v.state === "needs-human" && <p class="muted">Resume hands it back to TLM, which re-reads the PR from the start on its next tick.
-            It doesn't fix the problem above: deal with that first{v.worktree && <> (worktree <code>{v.worktree}</code>)</>}, or it lands back here.</p>}
+          {v.state === "needs-human" && <p class="muted">Fix the problem above first{v.worktree && <>, in <code>{v.worktree}</code></>}, then Resume:
+            TLM picks the PR up again on its next tick. Resuming without a fix lands it back here.</p>}
           <div class="actions"><Actions v={v} /></div>
           {v.state === "needs-human" && <ResumeWithInstructions key={v.id} v={v} />}
           {v.instructions && v.state !== "needs-human" && <p class="muted">Instructions for the next agent run: {v.instructions}</p>}

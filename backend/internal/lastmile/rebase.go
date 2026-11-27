@@ -162,7 +162,8 @@ func (m *Manager) drift(ctx context.Context, h *Handoff, s Snapshot, base string
 	files := strings.Join(conflicts, ", ")
 	if len(conflicts) > 0 && !h.Autonomy.FixCI {
 		h.EscalatedBy = TriggerConflict
-		m.escalate(ctx, h, "rebase conflict: "+files)
+		logEvent(h, m.now(), "rebase", "base moved, conflicts predicted in "+files)
+		m.escalate(ctx, h, conflictReason(base, conflicts, "fix-ci is off, so no agent resolves conflicts. "+byHand))
 		return true, nil
 	}
 	spec := restackSpec{onto: base, upstream: upstream, head: s.Head, green: s.CI == CIGreen}
@@ -429,9 +430,9 @@ func (m *Manager) restackRun(ctx context.Context, h Handoff, r restackSpec, fx *
 		}
 		stops++
 		if why := m.resolveStop(ctx, h, r, rb, files, fx); why != "" {
-			fx.log("rebase", "conflict in %s: %s; rebase aborted", strings.Join(files, ", "), why)
+			fx.log("rebase", "rebase aborted on the conflict in %s: %s", strings.Join(files, ", "), why)
 			rollBack()
-			return strings.TrimSuffix("rebase conflict: "+strings.Join(files, ", ")+" ("+why+")", " ()")
+			return conflictReason(r.onto, files, why)
 		}
 	}
 	// ponytail: a resolution that leaves a commit empty makes `rebase --continue` stop; that
@@ -486,6 +487,26 @@ func (m *Manager) restackRun(ctx context.Context, h Handoff, r restackSpec, fx *
 	return ""
 }
 
+// byHand is what a person does with a conflict TLM won't resolve.
+const byHand = "Rebase by hand in the worktree and push."
+
+// conflictReason is the needs-human reason for a rebase onto onto that stopped on files:
+// why and what to do first, the file list last.
+func conflictReason(onto string, files []string, why string) string {
+	n := "1 conflicting file"
+	if len(files) != 1 {
+		n = fmt.Sprintf("%d conflicting files", len(files))
+	}
+	return fmt.Sprintf("Rebase onto %s stopped on %s: %s Conflicting: %s", onto, n, why, strings.Join(files, ", "))
+}
+
+func isAre(s []string) string {
+	if len(s) == 1 {
+		return "is"
+	}
+	return "are"
+}
+
 // unmergedFiles lists the paths the stopped rebase has in conflict.
 func unmergedFiles(ctx context.Context, dir string) ([]string, error) {
 	out, err := proc.Run(ctx, dir, "git", "diff", "--name-only", "--diff-filter=U", "-z")
@@ -507,16 +528,28 @@ func unmergedFiles(ctx context.Context, dir string) ([]string, error) {
 func (m *Manager) resolveStop(ctx context.Context, h Handoff, r restackSpec, rb, files []string, fx *effects) string {
 	switch {
 	case !h.Autonomy.FixCI:
-		return "fix-ci is off"
+		return "fix-ci is off, so no agent resolves conflicts. " + byHand
 	case m.Tasks == nil:
-		return "agents need reviews enabled"
+		return "the conflict agent needs reviews enabled. " + byHand
 	case h.FixRounds[TriggerConflict]+fx.rounds >= h.MaxFixRounds:
-		return fmt.Sprintf("still conflicting after %d rounds", h.FixRounds[TriggerConflict]+fx.rounds)
+		return fmt.Sprintf("the conflict agent is out of rounds (%d used). %s", h.FixRounds[TriggerConflict]+fx.rounds, byHand)
 	}
+	var locked, never []string
 	for _, f := range files {
-		if m.protected(f) && !unlocked(h, f) {
-			return "a protected path is in conflict"
+		switch {
+		case !m.protected(f) || unlocked(h, f):
+		case unlockablePath(f):
+			locked = append(locked, f)
+		default:
+			never = append(never, f)
 		}
+	}
+	if len(never) > 0 {
+		return fmt.Sprintf("%s %s CI or git-hook config, which no agent edits. %s", pathList(never), isAre(never), byHand)
+	}
+	if len(locked) > 0 {
+		return fmt.Sprintf("%s %s a migration or lockfile, which the conflict agent only resolves when told how: "+
+			"Resume with instructions saying how, or rebase by hand in the worktree and push.", pathList(locked), isAre(locked))
 	}
 	fx.rounds++
 	dir := h.Worktree
@@ -534,7 +567,7 @@ func (m *Manager) resolveStop(ctx context.Context, h Handoff, r restackSpec, rb,
 	}
 	snapJSON, _ := json.MarshalIndent(map[string]any{"branch": h.Branch, "onto": "origin/" + r.onto, "files": files}, "", "  ")
 	ctxFiles["conflict.json"] = string(snapJSON)
-	return m.runAgent(ctx, h, agentJob{kind: "conflict agent", held: true, base: r.onto,
+	why := m.runAgent(ctx, h, agentJob{kind: "conflict agent", held: true, base: r.onto,
 		build: func(patch string, truncated bool) (string, map[string]string, error) {
 			prompt, err := render(conflictPrompt, conflictPromptData{PR: h.PRNumber, Notes: m.cfg.Review.Repos[h.Repo].Notes, Instructions: h.Instructions, Title: h.Title, Branch: h.Branch, Onto: "origin/" + r.onto, Replayed: replayed,
 				Files: list.String(), ConflictDiff: diff, Diff: patch, DiffTruncated: truncated})
@@ -558,6 +591,10 @@ func (m *Manager) resolveStop(ctx context.Context, h Handoff, r restackSpec, rb,
 			}
 			return ""
 		})
+	if why != "" {
+		why += ". Resume with instructions for the conflict agent, or rebase by hand in the worktree and push."
+	}
+	return why
 }
 
 // markers are the lines a git conflict leaves in a file.

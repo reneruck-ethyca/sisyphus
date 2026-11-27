@@ -107,10 +107,17 @@ func noteRemoved(h *Handoff, p github.PRSnapshot) {
 	}
 }
 
+// noReviewers warns that no human will look at the PR. It clears once one is on it.
+const noReviewers = "No human reviewer is on this PR, so nobody will approve it: add one under Reviewers, " +
+	"or set lastmile.reviewers.roster in the config so TLM picks one."
+
 // requestReviewers asks for the bot reviewer at once, draft or not, and for the
 // humans once the PR is ready for them (design §6), each once. Edits to the human
 // list made after that are applied as a diff. It records what it did on h.
 func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.PRRef, s Snapshot) error {
+	if h.Warning == noReviewers && len(m.humansOn(s)) > 0 {
+		h.Warning = ""
+	}
 	if !h.BotRequested {
 		if bot := m.bot(s); bot != "" {
 			if err := m.askBot(ctx, h, ref, bot); err != nil {
@@ -128,7 +135,7 @@ func (m *Manager) requestReviewers(ctx context.Context, h *Handoff, ref github.P
 		}
 		switch {
 		case len(humans) == 0 && len(have) == 0:
-			h.Warning = "no human reviewers: pass --reviewers or set lastmile.reviewers.roster"
+			h.Warning = noReviewers
 		case len(humans) > 0:
 			if err := m.GH.EditPR(ctx, ref, github.PREdit{AddReviewers: humans}); err != nil {
 				return fmt.Errorf("requesting %s: %w", strings.Join(humans, ", "), err)

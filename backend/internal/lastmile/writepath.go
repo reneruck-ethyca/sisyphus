@@ -36,8 +36,10 @@ var unlockable = []string{"**/migrations/**",
 	"**/uv.lock", "**/poetry.lock", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml", "**/go.sum"}
 
 // unlocked says whether f is protected but opened to an instructed conflict run.
-func unlocked(h Handoff, f string) bool {
-	return h.ConflictUnlock && slices.ContainsFunc(unlockable, func(g string) bool { return config.GlobMatch(g, path.Clean(filepath.ToSlash(f))) })
+func unlocked(h Handoff, f string) bool { return h.ConflictUnlock && unlockablePath(f) }
+
+func unlockablePath(f string) bool {
+	return slices.ContainsFunc(unlockable, func(g string) bool { return config.GlobMatch(g, path.Clean(filepath.ToSlash(f))) })
 }
 
 func (m *Manager) protected(p string) bool {

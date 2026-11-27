@@ -874,3 +874,8 @@ None right now.
   person puts back in draft stays there and isn't merged.
 - **2026-11-26:** Approvers are green whatever commit they approved: fidesplus keeps approvals across pushes, so
   "current head only" left every real approval plain.
+- **2026-11-27:** Needs-human reasons say what to do. A conflict escalation now reads "Rebase onto <base> stopped
+  on N conflicting files: <why>. <action>" with the file list last: a protected file is named, and a migration or
+  lockfile points at Resume with instructions (which opens those to the conflict agent), while CI and hook config
+  says to rebase by hand. The "no human reviewers" warning points at the Reviewers card and clears once a human is
+  on the PR.

@@ -367,6 +367,12 @@ func TestNoReviewersWarns(t *testing.T) {
 	if h := m.must(t, id); h.Warning == "" || !h.HumansRequested || h.State != StateCIGreen {
 		t.Errorf("handoff = %+v", h)
 	}
+	// A human on the PR clears it.
+	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", Author: "me", RequestedUsers: []string{"carol"}, Checks: []github.Check{chk("a", "COMPLETED", "SUCCESS")}}
+	m.tick(context.Background())
+	if h := m.must(t, id); h.Warning != "" {
+		t.Errorf("warning = %q", h.Warning)
+	}
 }
 
 func TestRemovedNeverReAdded(t *testing.T) {

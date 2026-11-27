@@ -348,7 +348,7 @@ func TestConflictAgentTwoStopsAndRoundLimit(t *testing.T) {
 	m.tickWait(t)
 	m.tick(context.Background())
 	h := m.must(t, id)
-	if h.State != StateNeedsHuman || !strings.Contains(h.Reason, "still conflicting after 1 rounds") || h.EscalatedBy != TriggerConflict {
+	if h.State != StateNeedsHuman || !strings.Contains(h.Reason, "out of rounds (1 used)") || h.EscalatedBy != TriggerConflict {
 		t.Fatalf("round limit: %+v", h)
 	}
 	assertRolledBack(t, h, pre)
@@ -401,7 +401,7 @@ func TestConflictAgentRejections(t *testing.T) {
 			m.tickWait(t)
 			m.tick(context.Background())
 			h := m.must(t, id)
-			if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "rebase conflict: a.txt") || !strings.Contains(h.Reason, c.want) {
+			if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file: ") || !strings.Contains(h.Reason, c.want) {
 				t.Fatalf("handoff = %+v", h)
 			}
 			assertRolledBack(t, h, pre)
@@ -421,7 +421,7 @@ func TestConflictWithoutAgentOrOnProtectedPath(t *testing.T) {
 	m.handoffs[0].Autonomy.FixCI = false
 	m.tick(context.Background())
 	h := m.must(t, id)
-	if h.State != StateNeedsHuman || h.Reason != "rebase conflict: a.txt" || h.EscalatedBy != TriggerConflict {
+	if h.State != StateNeedsHuman || h.Reason != "Rebase onto main stopped on 1 conflicting file: fix-ci is off, so no agent resolves conflicts. "+byHand+" Conflicting: a.txt" || h.EscalatedBy != TriggerConflict {
 		t.Fatalf("fix-ci off: %+v", h)
 	}
 	assertRolledBack(t, h, pre)
@@ -432,17 +432,25 @@ func TestConflictWithoutAgentOrOnProtectedPath(t *testing.T) {
 	m.tickWait(t)
 	m.tick(context.Background())
 	h = m.must(t, id)
-	if h.State != StateNeedsHuman || !strings.Contains(h.Reason, "rebase conflict: go.sum") || !strings.Contains(h.Reason, "protected") || tasks.n() != 0 {
+	if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file: go.sum is a migration or lockfile") || !strings.Contains(h.Reason, "Resume with instructions") || tasks.n() != 0 {
 		t.Fatalf("protected: %+v, calls %d", h, tasks.n())
 	}
 	assertRolledBack(t, h, pre)
+
+	// Workflows and hook configs stay closed whatever the instructions say.
+	m, _, id, _ = conflictFixture(t, tasks, "lefthook.yml", false)
+	m.tickWait(t)
+	m.tick(context.Background())
+	if h = m.must(t, id); !strings.Contains(h.Reason, "lefthook.yml is CI or git-hook config, which no agent edits") {
+		t.Fatalf("workflow: %q", h.Reason)
+	}
 
 	// No runtime for agents (reviews disabled).
 	m, _, id, _ = conflictFixture(t, &fakeTasks{}, "a.txt", false)
 	m.Tasks = nil
 	m.tickWait(t)
 	m.tick(context.Background())
-	if h := m.must(t, id); h.State != StateNeedsHuman || !strings.Contains(h.Reason, "agents need reviews enabled") {
+	if h := m.must(t, id); h.State != StateNeedsHuman || !strings.Contains(h.Reason, "needs reviews enabled") {
 		t.Errorf("no runtime: %+v", h)
 	}
 }
