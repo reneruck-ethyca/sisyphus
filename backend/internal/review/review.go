@@ -224,6 +224,9 @@ func (r *Reviewer) Updated(tr tracker.Tracked, newCommits bool, _ int) {
 	reason := ReasonReplies // replies don't interrupt a running review; they queue behind it
 	if newCommits {
 		reason = ReasonCommits
+		if !r.reviewed(tr.Key()) { // no successful review yet: this is still the first one
+			reason = ReasonNew
+		}
 		r.cancel(tr.Key(), errSuperseded)
 	}
 	r.enqueue(r.newJob(tr, reason))

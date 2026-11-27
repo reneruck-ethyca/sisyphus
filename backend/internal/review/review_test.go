@@ -220,7 +220,7 @@ func TestReclaimStopsRunAndKicks(t *testing.T) {
 	next.HeadSHA = gittest.Commit(t, f.tr.Worktree, "a.txt", "pushed") // what the tick's sync does
 	f.r.Updated(next, true, 0)
 	waitFor(t, "second container", f.started(1))
-	if s := f.rt.Started()[1]; s.Env["SISYPHUS_REASON"] != "commits" || s.Env["SISYPHUS_HEAD_SHA"] != next.HeadSHA {
+	if s := f.rt.Started()[1]; s.Env["SISYPHUS_REASON"] != "new" || s.Env["SISYPHUS_HEAD_SHA"] != next.HeadSHA {
 		t.Fatalf("second run env = %v", s.Env)
 	}
 }

@@ -126,6 +126,20 @@ func TestPanelFirstReviewOnly(t *testing.T) {
 	}
 }
 
+func TestPushBeforeFirstSuccessStaysFirst(t *testing.T) {
+	f := panelFixture(t) // not started: jobs stay queued
+	f.r.Updated(f.tr, true, 0)
+	if q := f.r.st.Queue; len(q) != 1 || q[0].Reason != ReasonNew || q[0].Pipeline != "panel" {
+		t.Fatalf("queue = %+v", q)
+	}
+	f.r.st.Queue = nil
+	f.r.st.Runs[refA.Key()] = []Run{{ID: "r0", Status: Succeeded}}
+	f.r.Updated(f.tr, true, 0)
+	if q := f.r.st.Queue; len(q) != 1 || q[0].Reason != ReasonCommits || q[0].Pipeline != "single" {
+		t.Fatalf("after a review: queue = %+v", q)
+	}
+}
+
 func TestPanelRunPosts(t *testing.T) {
 	gh := &fakeGH{}
 	f := panelFixture(t, func(c *config.Review) { c.Post = true })
