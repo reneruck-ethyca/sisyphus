@@ -46,7 +46,11 @@ func (d Docker) Start(ctx context.Context, s Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return d.docker(ctx, pullTimeout, env, args...)
+	id, err := d.docker(ctx, pullTimeout, env, args...)
+	if err != nil && strings.Contains(err.Error(), "Unable to find image") {
+		return "", fmt.Errorf("docker has no image %s (deleted, or never built): build it with make reviewer-image or make reviewer-image-ops", s.Image)
+	}
+	return id, err
 }
 
 // Interactive runs s on this terminal (docker run -it --rm) until its command

@@ -74,3 +74,16 @@ func TestDockerRoundTrip(t *testing.T) {
 		t.Fatalf("list: %+v %v", infos, err)
 	}
 }
+
+func TestStartNamesMissingImage(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\necho \"Unable to find image 'img:x' locally\" >&2\nexit 125\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	_, err := Docker{}.Start(context.Background(), Spec{Image: "img:x", Command: []string{"true"}})
+	if err == nil || !strings.Contains(err.Error(), "no image img:x") || !strings.Contains(err.Error(), "make reviewer-image") {
+		t.Fatalf("err = %v", err)
+	}
+}

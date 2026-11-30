@@ -891,3 +891,9 @@ None right now.
   host command stops waiting for its pipes 10 seconds after it exits (`WaitDelay`, and a success that only
   tripped it counts as success), and a tick dispatches handoffs to four workers without waiting, skipping any
   still in flight (§4).
+- 2026-11-30: Docker Desktop's data was wiped, taking the reviewer images and cache volumes with it. Every agent
+  run then failed: first `docker run` on the missing image (the reason quoted Docker's raw pull error), then,
+  once the images were rebuilt, four handoffs' agents ran `npm install` into the same empty
+  `clients/node_modules` volume at once and broke each other's installs. Setup now holds a per-repo `flock`
+  (a `/sisyphus/lock` volume) across its steps, a missing image fails with one line naming the make target,
+  and a conflict reason puts what stopped, why and the files on separate lines, which the UI's notice keeps.

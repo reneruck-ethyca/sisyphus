@@ -401,7 +401,7 @@ func TestConflictAgentRejections(t *testing.T) {
 			m.tickWait(t)
 			m.tick(context.Background())
 			h := m.must(t, id)
-			if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file: ") || !strings.Contains(h.Reason, c.want) {
+			if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file.\n") || !strings.Contains(h.Reason, c.want) {
 				t.Fatalf("handoff = %+v", h)
 			}
 			assertRolledBack(t, h, pre)
@@ -421,7 +421,7 @@ func TestConflictWithoutAgentOrOnProtectedPath(t *testing.T) {
 	m.handoffs[0].Autonomy.FixCI = false
 	m.tick(context.Background())
 	h := m.must(t, id)
-	if h.State != StateNeedsHuman || h.Reason != "Rebase onto main stopped on 1 conflicting file: fix-ci is off, so no agent resolves conflicts. "+byHand+" Conflicting: a.txt" || h.EscalatedBy != TriggerConflict {
+	if h.State != StateNeedsHuman || h.Reason != "Rebase onto main stopped on 1 conflicting file.\nfix-ci is off, so no agent resolves conflicts. "+byHand+"\nConflicting: a.txt" || h.EscalatedBy != TriggerConflict {
 		t.Fatalf("fix-ci off: %+v", h)
 	}
 	assertRolledBack(t, h, pre)
@@ -432,7 +432,7 @@ func TestConflictWithoutAgentOrOnProtectedPath(t *testing.T) {
 	m.tickWait(t)
 	m.tick(context.Background())
 	h = m.must(t, id)
-	if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file: go.sum is a migration or lockfile") || !strings.Contains(h.Reason, "Resume with instructions") || tasks.n() != 0 {
+	if h.State != StateNeedsHuman || !strings.HasPrefix(h.Reason, "Rebase onto main stopped on 1 conflicting file.\ngo.sum is a migration or lockfile") || !strings.Contains(h.Reason, "Resume with instructions") || tasks.n() != 0 {
 		t.Fatalf("protected: %+v, calls %d", h, tasks.n())
 	}
 	assertRolledBack(t, h, pre)

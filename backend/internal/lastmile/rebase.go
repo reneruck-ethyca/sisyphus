@@ -491,13 +491,13 @@ func (m *Manager) restackRun(ctx context.Context, h Handoff, r restackSpec, fx *
 const byHand = "Rebase by hand in the worktree and push."
 
 // conflictReason is the needs-human reason for a rebase onto onto that stopped on files:
-// why and what to do first, the file list last.
+// why and what to do first, the file list last, each on its own line.
 func conflictReason(onto string, files []string, why string) string {
 	n := "1 conflicting file"
 	if len(files) != 1 {
 		n = fmt.Sprintf("%d conflicting files", len(files))
 	}
-	return fmt.Sprintf("Rebase onto %s stopped on %s: %s Conflicting: %s", onto, n, why, strings.Join(files, ", "))
+	return fmt.Sprintf("Rebase onto %s stopped on %s.\n%s\nConflicting: %s", onto, n, why, strings.Join(files, ", "))
 }
 
 func isAre(s []string) string {
