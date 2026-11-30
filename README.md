@@ -108,6 +108,8 @@ place (same PID, so the LaunchAgent is happy; review containers are re-attached)
 | `review.stack_from` | `worktree` | where local stacks start: `worktree` (the PR's own stack files, run on the host) or `safe` (each repo's `stack.safe_dir`); see [Local stack](#local-stack) |
 | `review.repos` | `ethyca/fidesplus`, `ethyca/fides-qa`, `ethyca/kairos`, `ethyca/fidesinfra`, `ethyca/terraform-modules`, `ethyca/internal-helm-charts` | per repo: `image`, `workdir`, `env_file`, `env`, `setup`, `cache`, `scratch` (gitignored build-output globs TLM agents may create or change, removed after the run), `prompt_file`, `notes` (repo instructions added to the reviewer's and TLM agents' prompts), `related` (another repo checked out read-only, see [fides-qa](#fides-qa)), `stack`; only these repos are reviewed |
 
+Runs record the peak memory their containers held. `sisyphus -sizes` prints those peaks per agent vendor and per repo stack (runs, p50, p95, max in GiB) with a suggested size, the p95 rounded up to 0.5 GiB, to set `review.memory` from.
+
 ## Which PRs
 
 A PR is picked up only when it requests a review from you or one of your teams. Until you've

@@ -56,6 +56,7 @@ func main() {
 	evalBaseline := flag.String("eval-baseline", "", "a runs dir the eval report compares against, with an adoption verdict")
 	resynth := flag.String("eval-resynth", "", "re-run only the review node of the pipeline runs in this dir, without the -drop nodes, then judge")
 	drop := flag.String("drop", "", "with -eval-resynth: the reviewer nodes to leave out, comma-separated")
+	sizes := flag.Bool("sizes", false, "print the peak memory recorded per agent and stack, with suggested review.memory sizes, then exit")
 	flag.Parse()
 
 	// ponytail: 1000 lines covers several ticks; older lines are in the log file.
@@ -68,6 +69,12 @@ func main() {
 	cfg, err := config.Load(*configPath)
 	if err != nil {
 		fatal(err)
+	}
+	if *sizes {
+		if err := review.SizeReport(filepath.Dir(cfg.StateFile), os.Stdout); err != nil {
+			fatal(err)
+		}
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
