@@ -17,6 +17,9 @@ type Fake struct {
 	unavailable error
 	started     []Spec
 	available   int // Available calls
+	memTotal    int64
+	stats       []Stat
+	statsCalls  int
 
 	// OnStart, if set, runs inside Start after the container exists (as if the
 	// daemon had started it); an error makes Start fail anyway.
@@ -28,6 +31,43 @@ func (f *Fake) AvailableCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.available
+}
+
+// SetMemTotal sets what MemTotal reports (unset = 1<<40).
+func (f *Fake) SetMemTotal(n int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.memTotal = n
+}
+
+// SetStats sets what Stats reports.
+func (f *Fake) SetStats(s []Stat) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stats = s
+}
+
+// StatsCalls counts Stats calls.
+func (f *Fake) StatsCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.statsCalls
+}
+
+func (f *Fake) MemTotal(context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.memTotal == 0 {
+		return 1 << 40, nil
+	}
+	return f.memTotal, nil
+}
+
+func (f *Fake) Stats(context.Context) ([]Stat, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statsCalls++
+	return append([]Stat(nil), f.stats...), nil
 }
 
 // FailWait makes Wait on id return an error while the container keeps running.

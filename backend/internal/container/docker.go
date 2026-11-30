@@ -41,6 +41,59 @@ func (d Docker) Available(ctx context.Context) error {
 	return err
 }
 
+func (d Docker) MemTotal(ctx context.Context) (int64, error) {
+	out, err := d.docker(ctx, time.Minute, nil, "info", "--format", "{{.MemTotal}}")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(out, 10, 64)
+}
+
+func (d Docker) Stats(ctx context.Context) ([]Stat, error) {
+	out, err := d.docker(ctx, time.Minute, nil, "stats", "--no-stream", "--format", "{{.ID}}\t{{.Name}}\t{{.MemUsage}}")
+	if err != nil {
+		return nil, err
+	}
+	return parseStats(out), nil
+}
+
+func parseStats(out string) []Stat {
+	var stats []Stat
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimSpace(line), "\t")
+		if len(f) != 3 {
+			continue
+		}
+		mem, err := parseMem(strings.SplitN(f[2], " / ", 2)[0])
+		if err != nil {
+			continue
+		}
+		stats = append(stats, Stat{ID: f[0], Name: f[1], Mem: mem})
+	}
+	return stats
+}
+
+// parseMem reads docker's human sizes: kB/MB/GB are decimal, KiB/MiB/GiB binary.
+func parseMem(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	i := strings.IndexFunc(s, func(r rune) bool { return (r < '0' || r > '9') && r != '.' })
+	if i <= 0 {
+		return 0, fmt.Errorf("bad memory size %q", s)
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil {
+		return 0, fmt.Errorf("bad memory size %q", s)
+	}
+	mult, ok := map[string]float64{
+		"B": 1, "kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12,
+		"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40,
+	}[s[i:]]
+	if !ok {
+		return 0, fmt.Errorf("bad memory size %q", s)
+	}
+	return int64(n * mult), nil
+}
+
 func (d Docker) Start(ctx context.Context, s Spec) (string, error) {
 	args, env, err := runArgs(s)
 	if err != nil {

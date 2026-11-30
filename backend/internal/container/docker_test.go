@@ -87,3 +87,24 @@ func TestStartNamesMissingImage(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestParseMem(t *testing.T) {
+	for in, want := range map[string]int64{
+		"512B": 512, "1.5KiB": 1536, "200MiB": 200 << 20, "2GiB": 2 << 30,
+		"1kB": 1000, "3MB": 3e6, "1.2GB": 1.2e9,
+	} {
+		if got, err := parseMem(in); err != nil || got != want {
+			t.Errorf("parseMem(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	if _, err := parseMem("--"); err == nil {
+		t.Error(`parseMem("--") should fail`)
+	}
+}
+
+func TestParseStatsSkipsBadLines(t *testing.T) {
+	got := parseStats("abc123\twb-1\t200MiB / 8GiB\ndef456\twb-2\t-- / --\n")
+	if len(got) != 1 || got[0] != (Stat{ID: "abc123", Name: "wb-1", Mem: 200 << 20}) {
+		t.Fatalf("got %+v", got)
+	}
+}

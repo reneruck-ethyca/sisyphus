@@ -34,9 +34,19 @@ type Info struct {
 	ExitCode int // valid once !Running
 }
 
+// Stat is one running container's memory use; ID is the short ID docker stats prints.
+type Stat struct {
+	ID, Name string
+	Mem      int64
+}
+
 type Runtime interface {
 	// Available reports whether the runtime can start containers right now.
 	Available(ctx context.Context) error
+	// MemTotal is the memory (bytes) the runtime's host or VM offers containers.
+	MemTotal(ctx context.Context) (int64, error)
+	// Stats returns current memory use of each running container.
+	Stats(ctx context.Context) ([]Stat, error)
 	Start(ctx context.Context, s Spec) (id string, err error)
 	// Logs copies the container's output (from the beginning) to w until it exits or ctx ends.
 	Logs(ctx context.Context, id string, w io.Writer) error
