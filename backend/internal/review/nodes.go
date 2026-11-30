@@ -220,7 +220,9 @@ func (pr *pipelineRun) update(id string, fn func(*NodeRun)) {
 	pr.mu.Unlock()
 	pr.r.record(pr.base.Job.PR.Key(), pr.base.ID, func(x *Run) {
 		if j := slices.IndexFunc(x.Nodes, func(m NodeRun) bool { return m.ID == id }); j >= 0 {
+			mem := x.Nodes[j].Mem // the sampler writes it to the record, not to pr.run
 			x.Nodes[j] = n
+			x.Nodes[j].Mem = mem
 		}
 	})
 }

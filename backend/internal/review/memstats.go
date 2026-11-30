@@ -58,7 +58,13 @@ func (r *Reviewer) anyRunning() bool {
 // applySample raises the peaks of every running run that stats show, and saves if one rose.
 func (r *Reviewer) applySample(stats []container.Stat) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	changed := false
+	defer func() {
+		r.mu.Unlock()
+		if changed {
+			r.host.Changed()
+		}
+	}()
 	for key := range r.active {
 		runs := r.st.Runs[key]
 		if len(runs) == 0 || runs[len(runs)-1].Status != Running {
@@ -75,6 +81,7 @@ func (r *Reviewer) applySample(stats []container.Stat) {
 		if rose {
 			r.writeRunJSON(*run)
 			r.saveLocked()
+			changed = true
 		}
 	}
 }
