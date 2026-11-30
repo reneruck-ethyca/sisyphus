@@ -44,7 +44,7 @@ type TaskResult struct {
 	RunID  string
 }
 
-// RunTask waits for a run slot (sharing review.max_concurrent with reviews),
+// RunTask waits for memory for its agent (sharing Docker's memory with reviews),
 // the 5-hour budget and the container runtime, runs the task, and returns its
 // /out/result.json. A missing result file or a failed container is an error.
 // Usage is recorded like a review's, under "task:<ID>", so the budget counts it.
@@ -64,20 +64,20 @@ func (r *Reviewer) RunTask(ctx context.Context, t Task) (TaskResult, error) {
 	key := taskPrefix + t.ID
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	if err := r.acquireSlot(ctx, key, cancel); err != nil {
+	job := Job{PR: tracker.Tracked{PRRef: github.PRRef{Repo: t.Repo}, Worktree: t.Worktree}, Agent: t.Agent, Reason: ReasonTask}
+	if err := r.acquireSlot(ctx, key, cancel, r.need(job)); err != nil {
 		return TaskResult{}, err
 	}
 	defer func() {
 		r.mu.Lock()
-		delete(r.active, key)
+		r.releaseLocked(key)
 		r.mu.Unlock()
-		r.poke() // a review may be waiting for the slot
+		r.poke() // a review may be waiting for the memory
 	}()
 
 	now := time.Now()
 	runID := newRunID(now)
-	run := Run{ID: runID, Image: repo.Image, Started: now, Status: Running,
-		Job: Job{PR: tracker.Tracked{PRRef: github.PRRef{Repo: t.Repo}, Worktree: t.Worktree}, Agent: t.Agent, Reason: "task"},
+	run := Run{ID: runID, Image: repo.Image, Started: now, Status: Running, Job: job,
 		Dir: filepath.Join(r.dir, "tasks", t.ID, runID)}
 	r.mu.Lock()
 	r.appendRunLocked(key, run)
@@ -98,9 +98,10 @@ func (r *Reviewer) RunTask(ctx context.Context, t Task) (TaskResult, error) {
 	return TaskResult{Result: res, Dir: run.Dir, RunID: runID}, err
 }
 
-// acquireSlot waits until the budget and runtime allow a run and a slot is free,
-// then takes it for key. The slot check and the claim are one step under mu, as in dispatch.
-func (r *Reviewer) acquireSlot(ctx context.Context, key string, cancel context.CancelCauseFunc) error {
+// acquireSlot waits until the budget and runtime allow a run and need bytes of
+// memory are free, then claims them for key. The check and the claim are one step under mu, as in dispatch.
+// ponytail: polls beside dispatch's queue instead of waiting in it.
+func (r *Reviewer) acquireSlot(ctx context.Context, key string, cancel context.CancelCauseFunc, need int64) error {
 	for {
 		if r.checkBudget() && r.checkRuntime(ctx) {
 			r.mu.Lock()
@@ -108,8 +109,8 @@ func (r *Reviewer) acquireSlot(ctx context.Context, key string, cancel context.C
 				r.mu.Unlock()
 				return fmt.Errorf("task %s is already running", key)
 			}
-			if r.usedLocked() < r.cfg.MaxConcurrent {
-				r.active[key] = cancel
+			if r.reservedLocked()+need <= r.capacity {
+				r.claimLocked(key, cancel, need)
 				r.mu.Unlock()
 				return nil
 			}

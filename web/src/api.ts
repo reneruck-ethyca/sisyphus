@@ -87,7 +87,7 @@ export type Status = {
   user: string; org: string; interval: string; running: boolean; last_run: string; next_run: string; last_error?: string;
   prs: PRView[] | null; reviews: boolean; runtime_error?: string; budget: Budget; budget_note?: string; budget_wait?: string;
   reviewing: ActiveReview[] | null; ignored: Ignored[] | null; activity: Activity[] | null; handoffs: HandoffView[] | null;
-  slots_used: number; slots_max: number;
+  mem_reserved: number; mem_capacity: number; // bytes
   groups: PRGroup[] | null; needs_human: HandoffView[] | null; failing: PRView[] | null; awaiting_you: PRView[] | null;
   needs_count: number; agents_running: HandoffView[] | null; merged: HandoffView[] | null; queued: number;
 };

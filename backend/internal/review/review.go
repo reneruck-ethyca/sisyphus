@@ -35,6 +35,7 @@ type Job struct {
 	NotBefore time.Time       `json:"not_before,omitzero"` // a retry waits until then
 	Base      string          `json:"base,omitempty"`      // diff against this commit, not GitHub's diff (evals)
 	Pipeline  string          `json:"pipeline,omitempty"`  // resolved at queueing; "single" (or "") = one container
+	Queued    time.Time       `json:"queued,omitzero"`     // when it joined the queue; a replacing job keeps it
 }
 
 // Why a job was queued.
@@ -43,6 +44,7 @@ const (
 	ReasonCommits = "commits" // new commits since the last one
 	ReasonReplies = "replies" // new replies since the last one
 	ReasonManual  = "manual"  // asked for by the user
+	ReasonTask    = "task"    // a last-mile agent task (RunTask)
 )
 
 // A PR's review state, in PRStatus.State; "" = idle.
@@ -177,8 +179,10 @@ type Reviewer struct {
 	mu          sync.Mutex
 	sugMu       sync.Mutex // guards every load-modify-save of a PR's suggestions file
 	st          store
-	active      map[string]context.CancelCauseFunc // running, by PR ID
-	wide        map[string]int                     // slots a running pipeline takes beyond its one in active, by PR ID
+	active      map[string]context.CancelCauseFunc // running, by PR ID (or task key); see claimLocked
+	reserved    map[string]int64                   // memory each entry of active holds, in bytes
+	capacity    int64                              // Docker's memory less review.memory.reserve; 0 until read
+	memRead     bool                               // capacity is current: read since the runtime was last unavailable
 	wake        chan struct{}
 	unavailable string // why the runtime can't start containers right now
 	overBudget  bool   // the 5-hour budget held reviews back at the last dispatch
@@ -190,7 +194,7 @@ type Reviewer struct {
 
 func New(cfg config.Review, rt container.Runtime, locks *tracker.Locks, dir string) (*Reviewer, error) {
 	r := &Reviewer{cfg: cfg, rt: rt, locks: locks, dir: dir, st: store{Runs: map[string][]Run{}},
-		active: map[string]context.CancelCauseFunc{}, wide: map[string]int{}, wake: make(chan struct{}, 1),
+		active: map[string]context.CancelCauseFunc{}, reserved: map[string]int64{}, wake: make(chan struct{}, 1),
 		subs: map[chan runEvent]struct{}{}, skipped: map[string]bool{}, sh: shell, host: nopHost{}}
 	if err := jsonfile.Load(r.storePath(), &r.st); err != nil {
 		return nil, err
@@ -297,21 +301,65 @@ func (r *Reviewer) multiNode(j Job) (config.Pipeline, bool) {
 	return p, ok && len(p.Nodes) > 1
 }
 
-// width is the run slots j takes: its pipeline's widest stage.
-func (r *Reviewer) width(j Job) int {
-	if p, ok := r.multiNode(j); ok {
-		return pipeline.Width(p.Graph())
+// need is the memory j reserves: an agent, plus a stack if its repo has one.
+// A pipeline reserves its biggest stage, counting a stack for each node that asks for one.
+func (r *Reviewer) need(j Job) int64 {
+	agent, stack := config.GiB(r.cfg.Memory.AgentGiB), config.GiB(r.cfg.Memory.StackGiB)
+	hasStack := r.cfg.Repos[j.PR.Repo].Stack != nil
+	p, ok := r.multiNode(j)
+	if !ok {
+		if hasStack && j.Reason != ReasonTask {
+			return agent + stack
+		}
+		return agent
 	}
-	return 1
+	stackNode := map[string]bool{}
+	for _, n := range p.Nodes {
+		stackNode[n.ID] = n.Stack && hasStack
+	}
+	var most int64
+	for _, stage := range pipeline.Stages(p.Graph()) {
+		var sum int64
+		for _, id := range stage {
+			sum += agent
+			if stackNode[id] {
+				sum += stack
+			}
+		}
+		most = max(most, sum)
+	}
+	return most
 }
 
-// usedLocked is the run slots taken.
-func (r *Reviewer) usedLocked() int {
-	n := len(r.active)
-	for _, w := range r.wide {
-		n += w
+// claimLocked marks key running, holding bytes of memory. It and releaseLocked are the only writers of active and reserved.
+func (r *Reviewer) claimLocked(key string, cancel context.CancelCauseFunc, bytes int64) {
+	r.active[key] = cancel
+	r.reserved[key] = bytes
+}
+
+func (r *Reviewer) releaseLocked(key string) {
+	delete(r.active, key)
+	delete(r.reserved, key)
+}
+
+func (r *Reviewer) reservedLocked() int64 {
+	var n int64
+	for _, b := range r.reserved {
+		n += b
 	}
 	return n
+}
+
+// pipelineActiveLocked says a pipeline run of repo is running: they share its cache volumes, so one runs at a time.
+func (r *Reviewer) pipelineActiveLocked(repo string) bool {
+	for id := range r.active {
+		for _, run := range r.st.Runs[id] {
+			if _, multi := r.multiNode(run.Job); multi && run.Status == Running && run.Job.PR.Repo == repo {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Blocked says why repo's reviews can't run now ("" = they can): no review
@@ -458,6 +506,7 @@ func (r *Reviewer) requeue(j Job) bool {
 	r.mu.Lock()
 	queued := slices.ContainsFunc(r.st.Queue, func(q Job) bool { return q.PR.Key() == j.PR.Key() })
 	if !queued { // checked and added under one lock
+		j.Queued = time.Now()
 		r.st.Queue = append(r.st.Queue, j)
 		r.saveLocked()
 	}
@@ -476,11 +525,13 @@ func (r *Reviewer) enqueue(j Job) {
 	r.mu.Lock()
 	i := slices.IndexFunc(r.st.Queue, func(q Job) bool { return q.PR.Key() == j.PR.Key() })
 	if i < 0 {
+		j.Queued = time.Now()
 		r.st.Queue = append(r.st.Queue, j)
 	} else {
 		if rank[r.st.Queue[i].Reason] > rank[j.Reason] {
 			j.Reason, j.Pipeline = r.st.Queue[i].Reason, r.st.Queue[i].Pipeline
 		}
+		j.Queued = r.st.Queue[i].Queued
 		r.st.Queue[i] = j
 	}
 	r.saveLocked()
@@ -573,7 +624,7 @@ func (r *Reviewer) Reattach(ctx context.Context) {
 		}
 		runCtx, cancel := context.WithCancelCause(ctx)
 		r.mu.Lock()
-		r.active[id] = cancel
+		r.claimLocked(id, cancel, r.need(run.Job))
 		r.mu.Unlock()
 		r.spawn(func() { r.reattach(ctx, runCtx, run, unlock) })
 	}
@@ -591,7 +642,7 @@ func (r *Reviewer) reattach(appCtx, runCtx context.Context, run Run, unlock func
 		}
 		unlock()
 		r.mu.Lock()
-		delete(r.active, id)
+		r.releaseLocked(id)
 		r.mu.Unlock()
 		r.lose(run, err)
 		if errors.Is(err, errReclaimed) {
@@ -690,7 +741,7 @@ func (r *Reviewer) lose(run Run, err error) {
 	r.requeue(run.Job)
 }
 
-// Run starts queued jobs, at most MaxConcurrent at a time, until ctx ends.
+// Run starts queued jobs, as Docker's memory allows (see dispatch), until ctx ends.
 // Containers keep running when ctx ends, so a restart can re-attach to them.
 func (r *Reviewer) Run(ctx context.Context) {
 	for {
@@ -714,20 +765,36 @@ func (r *Reviewer) RuntimeError() string {
 	return r.unavailable
 }
 
-// Slots says how many of the review.max_concurrent run slots are taken, by reviews and agent tasks alike.
-func (r *Reviewer) Slots() (used, max int) {
+// Memory says how much memory (bytes) reviews and agent tasks hold, of the capacity they may (0 until the runtime answered).
+func (r *Reviewer) Memory() (reserved, capacity int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.usedLocked(), r.cfg.MaxConcurrent
+	return r.reservedLocked(), r.capacity
 }
 
-// checkRuntime keeps jobs queued while the runtime is down and retries in a minute.
+// checkRuntime keeps jobs queued while the runtime is down and retries in a
+// minute. It reads Docker's memory the first time the runtime answers, and
+// again each time it comes back.
 func (r *Reviewer) checkRuntime(ctx context.Context) bool {
 	err := r.rt.Available(ctx)
+	if err == nil {
+		r.mu.Lock()
+		read := r.memRead
+		r.mu.Unlock()
+		if !read {
+			var total int64
+			if total, err = r.rt.MemTotal(ctx); err == nil {
+				r.mu.Lock()
+				r.capacity, r.memRead = total-config.GiB(r.cfg.Memory.ReserveGiB), true
+				r.mu.Unlock()
+			}
+		}
+	}
 	msg := ""
 	r.mu.Lock()
 	if err != nil {
 		msg = err.Error()
+		r.memRead = false
 		if !r.retrying { // one pending retry, however often we're poked meanwhile
 			r.retrying = true
 			time.AfterFunc(retryEvery, func() {
@@ -783,10 +850,12 @@ func (r *Reviewer) budgetWait() time.Duration {
 }
 
 // dispatch starts what it can and says when to look again for jobs waiting on
-// Blocked or a retry's backoff (0 = no need).
+// Blocked or a retry's backoff (0 = no need). Jobs are taken in queue order
+// (oldest first): the first ready one starts if its memory is free, and if not,
+// nothing behind it starts, so a big job can't starve.
 func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 	r.mu.Lock()
-	pending := len(r.st.Queue) > 0 && r.usedLocked() < r.cfg.MaxConcurrent
+	pending := len(r.st.Queue) > 0
 	r.mu.Unlock()
 	if !pending || !r.checkBudget() || !r.checkRuntime(ctx) {
 		return r.budgetWait()
@@ -812,7 +881,9 @@ func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 		runCtx context.Context
 	}
 	var starts []start
-	for i := 0; i < len(r.st.Queue) && r.usedLocked() < r.cfg.MaxConcurrent; {
+	errored := false
+	// ponytail: the queue is in Queued order already (jobs are only appended, a replacement keeps its place)
+	for i := 0; i < len(r.st.Queue); {
 		j := r.st.Queue[i]
 		id := j.PR.Key()
 		wait := time.Until(j.NotBefore)
@@ -821,35 +892,52 @@ func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 		} else if wait > 0 {
 			later(wait)
 		}
-		// ponytail: a pipeline waiting for its slots lets smaller jobs pass; reserve slots for it if it starves
-		need := r.width(j)
-		if r.active[id] != nil || blocked[j.PR.Repo] != "" || wait > 0 || r.usedLocked()+need > r.cfg.MaxConcurrent {
-			i++ // one run per PR, none while its repo is blocked, before a retry's time or without all its slots; the job waits
+		if r.active[id] != nil || blocked[j.PR.Repo] != "" || wait > 0 {
+			i++ // one run per PR, none while its repo is blocked or before a retry's time: not ready, passed over
 			continue
 		}
-		r.st.Queue = slices.Delete(r.st.Queue, i, i+1)
-		now := time.Now()
-		runID := newRunID(now)
-		run := Run{ID: runID, Job: j, Image: r.cfg.Repos[j.PR.Repo].Image, Started: now, Status: Running,
-			Dir: filepath.Join(r.dir, "runs", prPath(id), runID), Pipeline: j.Pipeline}
-		r.appendRunLocked(run.Job.PR.Key(), run) // saved with the dequeue, so a crash here is seen as "lost"
-		runCtx, cancel := context.WithCancelCause(ctx)
-		r.active[id] = cancel
-		if need > 1 {
-			r.wide[id] = need - 1
+		need := r.need(j)
+		newRun := func() Run {
+			now := time.Now()
+			runID := newRunID(now)
+			return Run{ID: runID, Job: j, Image: r.cfg.Repos[j.PR.Repo].Image, Started: now, Status: Running,
+				Dir: filepath.Join(r.dir, "runs", prPath(id), runID), Pipeline: j.Pipeline}
 		}
+		if need > r.capacity {
+			r.st.Queue = slices.Delete(r.st.Queue, i, i+1)
+			run := newRun()
+			run.Status, run.Finished = Errored, run.Started
+			run.Error = fmt.Sprintf("needs %.1f GiB of memory, Docker has %.1f GiB (review.memory)", gib(need), gib(r.capacity))
+			r.appendRunLocked(id, run)
+			errored = true
+			slog.Error("review can never start", "pr", id, "err", run.Error)
+			continue
+		}
+		if _, multi := r.multiNode(j); multi && r.pipelineActiveLocked(j.PR.Repo) || r.reservedLocked()+need > r.capacity {
+			break // the head waits, and everything behind it
+		}
+		r.st.Queue = slices.Delete(r.st.Queue, i, i+1)
+		run := newRun()
+		r.appendRunLocked(id, run) // saved with the dequeue, so a crash here is seen as "lost"
+		runCtx, cancel := context.WithCancelCause(ctx)
+		r.claimLocked(id, cancel, need)
 		starts = append(starts, start{run, runCtx})
 	}
-	if len(starts) > 0 {
+	if len(starts) > 0 || errored {
 		r.saveLocked()
 	}
 	r.mu.Unlock()
+	if errored {
+		r.changed()
+	}
 	for _, s := range starts {
 		r.changed()
 		r.spawn(func() { r.execute(ctx, s.runCtx, s.run) })
 	}
 	return recheck
 }
+
+func gib(b int64) float64 { return float64(b) / (1 << 30) }
 
 var lastRunID struct {
 	sync.Mutex
@@ -912,6 +1000,13 @@ func (r *Reviewer) execute(appCtx, runCtx context.Context, run Run) {
 	}
 	if st := r.cfg.Repos[tr.Repo].Stack; st != nil && skipsStack(st, tr.Files) {
 		slog.Info("stack skipped: frontend-only change", "pr", id)
+		r.mu.Lock()
+		if c := r.active[id]; c != nil {
+			r.claimLocked(id, c, r.reserved[id]-config.GiB(r.cfg.Memory.StackGiB))
+		}
+		r.mu.Unlock()
+		r.changed()
+		r.poke()
 	} else if st != nil {
 		sr, err := r.startStack(runCtx, run, st, stackID(tr))
 		run.Stack = sr // finish stops it, whatever happens from here
@@ -1109,7 +1204,7 @@ func (r *Reviewer) follow(appCtx, runCtx context.Context, run Run, unlock func()
 			}
 			unlock()
 			r.mu.Lock()
-			delete(r.active, id)
+			r.releaseLocked(id)
 			r.mu.Unlock()
 			r.lose(run, err)
 			r.poke()
@@ -1414,7 +1509,7 @@ func (r *Reviewer) logDir(prID, runID, node string) (string, bool) {
 }
 
 // finish stops the stack, releases the worktree, then records the outcome and
-// frees the run slot: a run is over only once it has let go of everything.
+// frees the run's memory: a run is over only once it has let go of everything.
 func (r *Reviewer) finish(run Run, status string, code int, err error, unlock func()) {
 	id := run.Job.PR.Key()
 	msg := ""
@@ -1438,8 +1533,7 @@ func (r *Reviewer) finish(run Run, status string, code int, err error, unlock fu
 		r.retry(run) // queued while this run still counts as active, so it can't start early
 	}
 	r.mu.Lock()
-	delete(r.active, id)
-	delete(r.wide, id)
+	r.releaseLocked(id)
 	r.mu.Unlock()
 	slog.Info("review finished", "pr", id, "run", run.ID, "status", status, "exit_code", code, "err", msg)
 	r.changed()

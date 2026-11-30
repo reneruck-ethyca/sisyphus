@@ -30,7 +30,6 @@ const (
 func panelConfig(t *testing.T) func(*config.Review) {
 	key := filepath.Join(t.TempDir(), "openai.env")
 	return func(c *config.Review) {
-		c.MaxConcurrent = 4
 		c.Pipeline = "panel"
 		codex := &config.Agent{Vendor: "codex", Model: "gpt-5"}
 		c.Pipelines = map[string]config.Pipeline{"panel": {Nodes: []config.PipelineNode{
@@ -44,7 +43,21 @@ func panelConfig(t *testing.T) func(*config.Review) {
 }
 
 func panelFixture(t *testing.T, mutate ...func(*config.Review)) *fixture {
-	return newFixture(t, append([]func(*config.Review){panelConfig(t)}, mutate...)...)
+	f := newFixture(t, append([]func(*config.Review){panelConfig(t)}, mutate...)...)
+	f.rt.SetMemTotal(config.GiB(5)) // 4 agents + 2 stacks
+	return f
+}
+
+func TestPanelNeed(t *testing.T) {
+	f := panelFixture(t, withStack("", config.StackFromWorktree))
+	for reason, want := range map[string]int64{ReasonNew: 4*config.GiB(1) + 2*config.GiB(0.5), ReasonCommits: config.GiB(1.5)} {
+		if got := f.r.need(f.r.newJob(f.tr, reason)); got != want {
+			t.Errorf("%s: need = %d, want %d", reason, got, want)
+		}
+	}
+	if got := f.r.need(Job{PR: f.tr, Reason: ReasonTask}); got != config.GiB(1) {
+		t.Errorf("task: need = %d", got)
+	}
 }
 
 // nodeTrees lists the clone's node worktrees, and fails on any branch they left.
@@ -286,24 +299,24 @@ func TestPanelSuperseded(t *testing.T) {
 	}
 }
 
-func TestPanelSlots(t *testing.T) {
+func TestPanelMemory(t *testing.T) {
 	f := panelFixture(t)
 	f.r.mu.Lock()
-	f.r.active[taskPrefix+"x"] = func(error) {}
+	f.r.claimLocked(taskPrefix+"x", func(error) {}, config.GiB(2))
 	f.r.mu.Unlock()
 	f.start(t)
 	f.r.Tracked(f.tr)
 	time.Sleep(50 * time.Millisecond)
 	if n := len(f.rt.Started()); n != 0 || f.r.Status()[refA.Key()].State != StateQueued {
-		t.Fatalf("started %d with 3 of 4 slots free", n)
+		t.Fatalf("started %d with 3 of 5 GiB free", n)
 	}
 	f.r.mu.Lock()
-	delete(f.r.active, taskPrefix+"x")
+	f.r.releaseLocked(taskPrefix + "x")
 	f.r.mu.Unlock()
 	f.r.poke()
 	waitFor(t, "reviewers start", f.started(4))
-	if used, _ := f.r.Slots(); used != 4 {
-		t.Errorf("slots used = %d", used)
+	if res, _ := f.r.Memory(); res != config.GiB(4) {
+		t.Errorf("reserved = %d", res)
 	}
 }
 
@@ -354,6 +367,7 @@ func TestPanelStacks(t *testing.T) {
 		panelConfig(t)(c)
 		withStack("", config.StackFromWorktree)(c)
 	})
+	f.rt.SetMemTotal(config.GiB(5))
 	sh.fn = func(c shellCall, out io.Writer) error {
 		if c.Script == "up" && len(c.Env) == 1 { // the stack's own pick clashes
 			io.WriteString(out, "port is already allocated\n")

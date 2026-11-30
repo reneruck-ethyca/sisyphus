@@ -80,19 +80,9 @@ func Stages(nodes []Node) [][]string {
 	return lv
 }
 
-// Width is the largest number of nodes that can run at once (nodes per topological level).
-func Width(nodes []Node) int {
-	lv, _ := levels(nodes)
-	w := 0
-	for _, l := range lv {
-		w = max(w, len(l))
-	}
-	return w
-}
-
 // Run runs the nodes stage by stage (see Stages), a stage's nodes in parallel:
 // a stage starts once every node of the one before has a result, so at most
-// Width nodes run at once, and a node's index in its stage is a free slot.
+// the widest stage's nodes run at once, and a node's index in its stage is a free slot.
 // run gets the ids of needs that succeeded and those that didn't. A node whose
 // succeeded needs < MinNeeds is Skipped. ctx cancelled: running nodes see it, no new ones start.
 // A node failure never cancels its siblings. Run assumes the nodes are valid.

@@ -28,7 +28,7 @@ func TestResetState(t *testing.T) {
 	b := github.PRRef{Repo: "ethyca/b", Number: 2}
 	cfg, tr := testkit.Tracker(t, &github.Fake{}, &tracker.Tracked{PRRef: testkit.RefA}, &tracker.Tracked{PRRef: b})
 	rt := &container.Fake{}
-	rev, err := review.New(config.Review{MaxConcurrent: 1}, rt, tr.Locks, filepath.Dir(cfg.StateFile))
+	rev, err := review.New(config.Review{}, rt, tr.Locks, filepath.Dir(cfg.StateFile))
 	if err != nil {
 		t.Fatal(err)
 	}

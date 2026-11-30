@@ -61,7 +61,7 @@ make uninstall-agent
 
 The dashboard (`http_addr`) and the window show the same things. The landing page (`/`) gathers what
 needs you (handoffs waiting for a person, failed reviews, PRs sisyphus reviewed that wait for yours),
-the reviews and last-mile handoffs in flight, run slots and the 5-hour budget, and the shadow-merge
+the reviews and last-mile handoffs in flight, the memory reserved of Docker's capacity and the 5-hour budget, and the shadow-merge
 report; `/reviews` lists every tracked PR with its sync and
 review state, a PR page with its review runs, its stack and the [PR actions](#pr-actions), each run
 streamed live, a live log viewer and the settings: the window is the dashboard in a webview. If the
@@ -99,8 +99,7 @@ place (same PID, so the LaunchAgent is happy; review containers are re-attached)
 | `review.claude_settings` | — | a `settings.json` given to Claude in each run |
 | `review.plugins_volume` | `sisyphus-claude-plugins` | Docker volume mounted as Claude's `plugins/` |
 | `review.timeout` | `60m` | reviews longer than this are flagged in the UIs, never stopped; lastmile fix tasks are stopped |
-| `review.max_concurrent` | `2` | review containers at a time |
-| `review.memory` | `{"agent_gib":2,"stack_gib":5,"reserve_gib":2}` | memory reserved per agent container, per compose stack, and kept free for the host. Sizes are reservations, like Kubernetes requests, used for scheduling; no container limits are set |
+| `review.memory` | `{"agent_gib":2,"stack_gib":5,"reserve_gib":2}` | memory reserved per agent container, per compose stack, and kept free for the host. Sizes are reservations, like Kubernetes requests, used for scheduling; no container limits are set. A review reserves an agent, plus a stack if its repo has one (given back if it skips the stack); a pipeline reserves its biggest stage. Jobs wait in one queue, oldest first: the first ready one starts once Docker's memory (less the reserve) has room for it, and nothing behind it starts before it does. One needing more than that capacity fails at once. One pipeline run per repo at a time (they share its cache volumes) |
 | `review.five_hour_percent` | `0` (none) | share of each 5-hour subscription window reviews may use; past it, new reviews wait for the reset |
 | `review.cleanup` | `true` | after each run, reset worktrees sisyphus created to the reviewed head |
 | `review.setup_step_timeout` | `20m` | each setup step; past it the step is killed and the run fails |
@@ -400,7 +399,7 @@ CI fixing: on red CI the snapshot gets each failed check with the tail (150 line
 of the error lines with timestamps, SHAs, numbers and temp paths removed). A failure whose log matches a
 `lastmile.flakes` regex is rerun (its failed jobs only) up to `lastmile.flake_reruns` times per head SHA.
 Otherwise, with `fix-ci` on, the fix agent runs in a container as a one-shot task of the review runtime: it
-shares `review.max_concurrent` and the 5-hour budget with reviews, has no GitHub token, and is not run when
+shares Docker's memory (`review.memory`, one agent) and the 5-hour budget with reviews, has no GitHub token, and is not run when
 reviews are disabled (the handoff goes to `needs-human`). It runs beside the tick loop; the handoff shows
 `ci-red` "fix agent running" meanwhile, and a restart loses a run in flight (the next tick may start another).
 The agent gets the snapshot, failed log excerpts, the diff against `origin/<base>`, the title and body, and

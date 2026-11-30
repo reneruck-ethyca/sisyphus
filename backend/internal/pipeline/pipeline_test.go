@@ -34,16 +34,13 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestWidth(t *testing.T) {
-	if got := Width(phase1(0)); got != 4 {
-		t.Errorf("phase-1 width = %d, want 4", got)
-	}
+func TestStages(t *testing.T) {
 	if got := Stages(phase1(0)); len(got) != 2 || !slices.Equal(got[0], []string{"a", "b", "c", "d"}) || !slices.Equal(got[1], []string{"synth"}) {
 		t.Errorf("phase-1 stages = %v", got)
 	}
 	chain := []Node{{ID: "a"}, {ID: "b", Needs: []string{"a"}}, {ID: "c", Needs: []string{"b"}}}
-	if got := Width(chain); got != 1 {
-		t.Errorf("chain width = %d, want 1", got)
+	if got := Stages(chain); len(got) != 3 {
+		t.Errorf("chain stages = %v", got)
 	}
 }
 
@@ -159,7 +156,7 @@ func TestRunCancel(t *testing.T) {
 
 func TestRunStageByStage(t *testing.T) {
 	// x is slow; b and c need only a, which is fast. Starting b and c as soon as a
-	// is done would run three nodes at once, more than Width's slots.
+	// is done would run three nodes at once, more than its widest stage.
 	nodes := []Node{{ID: "x"}, {ID: "a"}, {ID: "b", Needs: []string{"a"}}, {ID: "c", Needs: []string{"a"}}}
 	var mu sync.Mutex
 	running, peak := 0, 0
@@ -184,7 +181,7 @@ func TestRunStageByStage(t *testing.T) {
 		mu.Unlock()
 		return nil
 	})
-	if w := Width(nodes); peak != w {
-		t.Errorf("peak concurrency = %d, want Width %d", peak, w)
+	if peak != 2 {
+		t.Errorf("peak concurrency = %d, want 2 (the widest stage)", peak)
 	}
 }

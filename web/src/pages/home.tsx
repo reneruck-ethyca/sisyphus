@@ -1,7 +1,7 @@
 // Home: what needs you, then reviews, the last mile, and capacity.
 import type { Status } from "../api";
 import { Ago, BudgetMeter, Chip, Ext, Loading, Notices, Page } from "../components";
-import { base, clock, isZero, lmCount, pct, plural, runPath } from "../format";
+import { base, clock, gib, isZero, lmCount, pct, plural, runPath } from "../format";
 import { Approved } from "./lastmile";
 import { DesignButton, runHref } from "./reviews";
 
@@ -87,12 +87,12 @@ export function Home({ status: s, error }: { status?: Status; error: string }) {
                   {!isZero(b.resets_at) && <><dt>Resets</dt><dd>{clock(b.resets_at)}</dd></>}
                   <dt>Held back</dt><dd>{s.budget_wait ? "yes" : "no"}</dd></dl>
               </> : <p class="muted">No 5-hour budget set.</p>}
-              {s.slots_max > 0 && <>
-                <div class="meterrow"><span>Run slots</span><meter min={0} max={s.slots_max} value={s.slots_used} aria-label={`${s.slots_used} of ${s.slots_max} slots in use`} /><b>{s.slots_used} of {s.slots_max}</b></div>
+              {s.mem_capacity > 0 && <>
+                <div class="meterrow"><span>Memory</span><meter min={0} max={s.mem_capacity} value={s.mem_reserved} aria-label={`${gib(s.mem_reserved)} of ${gib(s.mem_capacity)} GiB reserved`} /><b>{gib(s.mem_reserved)} of {gib(s.mem_capacity)} GiB</b></div>
                 <div class="muted">{plural((s.reviewing ?? []).length, "review")} · {plural((s.agents_running ?? []).length, "last-mile agent")} · {plural(s.queued, "review")} queued</div>
               </>}
             </div>
-            <div class="card-f">Reviews and last-mile agents share <code>review.max_concurrent</code> and the 5-hour share.</div>
+            <div class="card-f">Reviews and last-mile agents share Docker's memory (<code>review.memory</code>) and the 5-hour share.</div>
           </div>
         </section>
 

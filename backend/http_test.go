@@ -272,7 +272,7 @@ func reviewServer(t *testing.T, finish bool, mutate ...func(*config.Review)) (*h
 		testkit.RefA.Key(): {PRRef: testkit.RefA, State: "open", HeadSHA: head, RequestedReviewers: []string{"me"}}}}
 	cfg, tr := testkit.Tracker(t, gh, &tracker.Tracked{PRRef: testkit.RefA, HeadSHA: head, SyncedSHA: head, Worktree: clone})
 	rt := &container.Fake{}
-	rc := config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 5, Timeout: config.Duration{Duration: time.Minute}, MaxConcurrent: 1,
+	rc := config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 5, Timeout: config.Duration{Duration: time.Minute},
 		Repos: map[string]config.RepoReview{testkit.RefA.Repo: {Image: "img"}}}
 	for _, m := range mutate {
 		m(&rc)

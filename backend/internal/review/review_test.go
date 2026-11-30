@@ -58,11 +58,12 @@ func newFixture(t *testing.T, mutate ...func(*config.Review)) *fixture {
 	f.tr = tracker.Tracked{PRRef: refA, URL: "https://github.com/ethyca/a/pull/1", HeadRef: "feature/x",
 		HeadSHA: gittest.Git(t, clone, "rev-parse", "HEAD"), Worktree: clone, CreatedWorktree: true}
 	cfg := config.Review{Agent: config.Agent{Vendor: "claude", Model: "opus"}, MaxTurns: 10, Timeout: config.Duration{Duration: time.Minute},
-		MaxConcurrent: 1, Cleanup: true,
+		Memory: config.Memory{AgentGiB: 1, StackGiB: 0.5}, Cleanup: true,
 		Repos: map[string]config.RepoReview{"ethyca/a": {Image: "img:1"}, "ethyca/b": {Image: "img:1"}}}
 	for _, m := range mutate {
 		m(&cfg)
 	}
+	f.rt.SetMemTotal(config.GiB(1.5)) // one run at a time; a run with a stack still fits
 	f.r = f.newReviewer(t, cfg)
 	return f
 }
@@ -254,20 +255,149 @@ func TestQueueKeepsStrongestReason(t *testing.T) {
 	}
 }
 
-func TestMaxConcurrent(t *testing.T) {
+// pr is a PR of ethyca/b sharing the fixture's worktree.
+func (f *fixture) pr(n int) tracker.Tracked {
+	tr := f.tr
+	tr.PRRef = github.PRRef{Repo: "ethyca/b", Number: n}
+	return tr
+}
+
+// startedFor lists the PRs of the containers started so far, in order.
+func (f *fixture) startedFor() []string {
+	var prs []string
+	for _, s := range f.rt.Started() {
+		prs = append(prs, s.Labels["sisyphus.pr"])
+	}
+	return prs
+}
+
+func TestMemoryLimitsConcurrency(t *testing.T) {
 	f := newFixture(t)
-	other := f.tr
-	other.PRRef = github.PRRef{Repo: "ethyca/b", Number: 2}
+	f.rt.SetMemTotal(config.GiB(2))
 	f.start(t)
-	f.r.Tracked(f.tr)
-	f.r.Tracked(other)
-	waitFor(t, "first container", f.started(1))
+	for n := range 3 {
+		f.r.Tracked(f.pr(n + 2))
+	}
+	waitFor(t, "two containers", f.started(2))
 	time.Sleep(50 * time.Millisecond)
-	if n := len(f.rt.Started()); n != 1 {
-		t.Fatalf("%d containers running, max is 1", n)
+	if n := len(f.rt.Started()); n != 2 {
+		t.Fatalf("%d containers running, 2 GiB fits 2", n)
+	}
+	if res, c := f.r.Memory(); res != config.GiB(2) || c != config.GiB(2) {
+		t.Errorf("memory = %d of %d", res, c)
 	}
 	f.succeed(f.containers()[0].ID, "")
-	waitFor(t, "second container", func() bool { return len(f.rt.Started()) == 2 })
+	waitFor(t, "third container", func() bool { return len(f.rt.Started()) == 3 })
+}
+
+// A job that doesn't fit holds back every ready job behind it, however small.
+func TestFIFOHeadBlocks(t *testing.T) {
+	f := panelFixture(t, func(c *config.Review) { c.Repos["ethyca/b"] = config.RepoReview{Image: "img:1", Pipeline: "single"} })
+	f.rt.SetMemTotal(config.GiB(4))
+	f.start(t)
+	f.r.Tracked(f.pr(2))
+	waitFor(t, "single review", f.started(1))
+	f.r.Tracked(f.tr)    // the panel: 4 GiB, only 3 free
+	f.r.Tracked(f.pr(3)) // would fit, but is behind the panel
+	time.Sleep(50 * time.Millisecond)
+	if got := f.startedFor(); len(got) != 1 {
+		t.Fatalf("started %q while the panel waits", got)
+	}
+	f.succeed(f.containers()[0].ID, "")
+	waitFor(t, "panel reviewers", func() bool { return len(f.rt.Started()) == 5 })
+	time.Sleep(50 * time.Millisecond)
+	if got := f.startedFor(); len(got) != 5 || slices.Contains(got, "ethyca/b#3") {
+		t.Fatalf("started %q", got)
+	}
+}
+
+func TestNotReadyHeadDoesNotBlock(t *testing.T) {
+	f := newFixture(t)
+	f.r.st.Queue = []Job{{PR: f.tr, Reason: ReasonCommits, Pipeline: "single", NotBefore: time.Now().Add(time.Hour)}}
+	f.r.Tracked(f.pr(2))
+	f.start(t)
+	waitFor(t, "ready job", f.started(1))
+	if got := f.startedFor(); !slices.Equal(got, []string{"ethyca/b#2"}) {
+		t.Fatalf("started %q", got)
+	}
+}
+
+func TestNeverFitsErrors(t *testing.T) {
+	f, _ := stackFixture(t, func(c *config.Review) {
+		withStack("", config.StackFromWorktree)(c)
+		c.Memory = config.Memory{AgentGiB: 1, StackGiB: 1}
+		c.Retries, c.RetryBackoff = 2, config.Duration{Duration: time.Millisecond}
+	})
+	f.rt.SetMemTotal(config.GiB(1))
+	f.r.Tracked(f.tr) // agent + stack: 2 GiB
+	f.r.Tracked(f.pr(2))
+	f.start(t)
+	waitFor(t, "run to error", f.lastStatus(Errored))
+	waitFor(t, "next job", f.started(1))
+	if e := f.runs()[0].Error; !strings.Contains(e, "needs 2.0 GiB") || !strings.Contains(e, "Docker has 1.0 GiB") {
+		t.Errorf("error = %q", e)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if st := f.r.Status()[refA.Key()]; st.Queued != nil || len(st.Runs) != 1 {
+		t.Errorf("retried: %+v", st)
+	}
+	if got := f.startedFor(); !slices.Equal(got, []string{"ethyca/b#2"}) {
+		t.Fatalf("started %q", got)
+	}
+}
+
+func TestSkippedStackGivesMemoryBack(t *testing.T) {
+	f, _ := stackFixture(t, func(c *config.Review) {
+		withStack("", config.StackFromWorktree)(c)
+		c.Repos["ethyca/a"].Stack.Skip = []string{"clients/**"}
+	})
+	f.tr.Files = []string{"clients/a.ts"}
+	if need := f.r.need(f.r.newJob(f.tr, ReasonNew)); need != config.GiB(1.5) {
+		t.Fatalf("need = %d", need)
+	}
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "container start", f.started(1))
+	if res, _ := f.r.Memory(); res != config.GiB(1) {
+		t.Errorf("reserved = %d, want the agent's alone", res)
+	}
+}
+
+func TestReattachReclaimsMemory(t *testing.T) {
+	f, _ := stackFixture(t, withStack("", config.StackFromWorktree))
+	key := refA.Key()
+	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonCommits, Pipeline: "single"}, Status: Running,
+		Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r1")}}
+	f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r1", "sisyphus.pr": key}, true, 0, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); f.r.Wait() })
+	f.r.Reattach(ctx)
+	if res, _ := f.r.Memory(); res != config.GiB(1.5) {
+		t.Errorf("reserved = %d, want agent + stack", res)
+	}
+}
+
+// Pipeline runs of one repo share its cache volumes: one at a time.
+func TestOnePipelinePerRepo(t *testing.T) {
+	f := panelFixture(t)
+	f.rt.SetMemTotal(config.GiB(10))
+	second := f.tr
+	second.Number = 2
+	f.start(t)
+	f.r.Tracked(f.tr)
+	f.r.Tracked(second)
+	waitFor(t, "first panel", f.started(4))
+	time.Sleep(50 * time.Millisecond)
+	if got := f.startedFor(); len(got) != 4 || slices.Contains(got, second.Key()) {
+		t.Fatalf("started %q", got)
+	}
+	if err := f.r.Cancel(refA.Key()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second panel", func() bool { return len(f.rt.Started()) == 8 })
+	if got := f.startedFor()[4:]; slices.ContainsFunc(got, func(pr string) bool { return pr != second.Key() }) {
+		t.Fatalf("started %q", got)
+	}
 }
 
 func TestHeadMismatchIsAnError(t *testing.T) {

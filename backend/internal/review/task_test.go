@@ -94,7 +94,7 @@ func TestRunTaskErrors(t *testing.T) {
 }
 
 func TestRunTaskSharesSlots(t *testing.T) {
-	f := newFixture(t) // max_concurrent 1
+	f := newFixture(t) // room for one run
 	done := make(chan error, 2)
 	for _, id := range []string{"h1", "h2"} {
 		go func() { _, err := f.r.RunTask(context.Background(), f.task(id)); done <- err }()
@@ -117,7 +117,7 @@ func TestRunTaskSharesSlots(t *testing.T) {
 func TestRunTaskWaitsForSlotUntilCancelled(t *testing.T) {
 	f := newFixture(t)
 	f.r.mu.Lock()
-	f.r.active["ethyca/a#9"] = func(error) {} // a review holds the only slot
+	f.r.claimLocked("ethyca/a#9", func(error) {}, config.GiB(1)) // a review leaves too little room
 	f.r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -126,17 +126,18 @@ func TestRunTaskWaitsForSlotUntilCancelled(t *testing.T) {
 	}
 }
 
-func TestSlots(t *testing.T) {
-	f := newFixture(t) // max_concurrent 1
-	if used, max := f.r.Slots(); used != 0 || max != 1 {
-		t.Fatalf("idle slots = %d of %d", used, max)
+func TestMemory(t *testing.T) {
+	f := newFixture(t)
+	if res, c := f.r.Memory(); res != 0 || c != 0 {
+		t.Fatalf("before the runtime check: %d of %d", res, c)
 	}
+	f.r.checkRuntime(context.Background())
 	f.r.mu.Lock()
-	f.r.active["ethyca/a#9"] = func(error) {}
-	f.r.active["task:h1"] = func(error) {}
+	f.r.claimLocked("ethyca/a#9", func(error) {}, config.GiB(1))
+	f.r.claimLocked("task:h1", func(error) {}, config.GiB(1))
 	f.r.mu.Unlock()
-	if used, max := f.r.Slots(); used != 2 || max != 1 {
-		t.Errorf("slots = %d of %d, want a review and a task counted", used, max)
+	if res, c := f.r.Memory(); res != config.GiB(2) || c != config.GiB(1.5) {
+		t.Errorf("memory = %d of %d, want a review and a task counted", res, c)
 	}
 }
 

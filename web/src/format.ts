@@ -31,6 +31,7 @@ export const clock = (t: string) => { const d = new Date(t); return `${pad(d.get
 
 export const short = (sha?: string) => (sha ?? "").slice(0, 8);
 export const pct = (f: number) => `${Math.round(f * 100)}%`;
+export const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
 export const base = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 export const plural = (n: number, word: string, many = word + "s") => `${n} ${n === 1 ? word : many}`;
 

@@ -247,7 +247,6 @@ type Review struct {
 	ClaudeSettings string                `json:"claude_settings"` // settings.json given to the agent ("" = none)
 	PluginsVolume  string                `json:"plugins_volume"`  // Docker volume with Claude plugins ("" = none)
 	Timeout        Duration              `json:"timeout"`         // reviews past this are flagged, never stopped; lastmile tasks are stopped
-	MaxConcurrent  int                   `json:"max_concurrent"`  // legacy run slots until memory scheduling replaces them
 	Memory         Memory                `json:"memory"`
 	FiveHourPct    float64               `json:"five_hour_percent"`  // share of each 5-hour subscription window reviews may use; 0 = no limit
 	Cleanup        bool                  `json:"cleanup"`            // reset worktrees sisyphus created after each run
@@ -667,9 +666,6 @@ func parse(path string, b []byte) (Config, error) {
 	if cfg.Interval.Duration <= 0 || cfg.HookTimeout.Duration <= 0 {
 		return cfg, fmt.Errorf("config %s: interval and hook_timeout must be positive", path)
 	}
-	if cfg.Review.MaxConcurrent < 1 {
-		cfg.Review.MaxConcurrent = 2
-	}
 	if err := cfg.Review.check(); err != nil {
 		return cfg, fmt.Errorf("config %s: review: %w", path, err)
 	}
@@ -695,7 +691,6 @@ func defaults() Config {
 			EnvFile:       "~/.config/sisyphus/review.env",
 			PluginsVolume: "sisyphus-claude-plugins",
 			Timeout:       Duration{60 * time.Minute},
-			MaxConcurrent: 2,
 			Memory:        Memory{AgentGiB: 2, StackGiB: 5, ReserveGiB: 2},
 			Cleanup:       true,
 			StackFrom:     StackFromWorktree,
