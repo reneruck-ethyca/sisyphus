@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,8 +20,14 @@ import (
 // taskPrefix keys a task's run records in reviews.json, apart from the PRs'.
 const taskPrefix = "task:"
 
-// taskPoll is how often a task waiting for a slot, the budget or the runtime looks again.
-var taskPoll = 5 * time.Second
+// taskWait is a task waiting in dispatch's queue; dispatch claims its memory and sends nil on start, or why it can never run.
+type taskWait struct {
+	key    string
+	need   int64
+	queued time.Time
+	cancel context.CancelCauseFunc
+	start  chan error // buffered: dispatch sends under mu
+}
 
 // Task is a one-shot agent run on a worktree, for callers other than reviews
 // (the last mile's fix agents). The agent edits files and writes /out/result.json;
@@ -44,8 +51,8 @@ type TaskResult struct {
 	RunID  string
 }
 
-// RunTask waits for memory for its agent (sharing Docker's memory with reviews),
-// the 5-hour budget and the container runtime, runs the task, and returns its
+// RunTask waits its turn in the review queue (dispatch checks memory, the
+// 5-hour budget and the container runtime), runs the task, and returns its
 // /out/result.json. A missing result file or a failed container is an error.
 // Usage is recorded like a review's, under "task:<ID>", so the budget counts it.
 // ponytail: no local stack for tasks, and no live event stream; add both when an
@@ -65,7 +72,7 @@ func (r *Reviewer) RunTask(ctx context.Context, t Task) (TaskResult, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	job := Job{PR: tracker.Tracked{PRRef: github.PRRef{Repo: t.Repo}, Worktree: t.Worktree}, Agent: t.Agent, Reason: ReasonTask}
-	if err := r.acquireSlot(ctx, key, cancel, r.need(job)); err != nil {
+	if err := r.waitTurn(ctx, &taskWait{key: key, need: r.need(job), cancel: cancel, start: make(chan error, 1)}); err != nil {
 		return TaskResult{}, err
 	}
 	defer func() {
@@ -98,30 +105,27 @@ func (r *Reviewer) RunTask(ctx context.Context, t Task) (TaskResult, error) {
 	return TaskResult{Result: res, Dir: run.Dir, RunID: runID}, err
 }
 
-// acquireSlot waits until the budget and runtime allow a run and need bytes of
-// memory are free, then claims them for key. The check and the claim are one step under mu, as in dispatch.
-// ponytail: polls beside dispatch's queue instead of waiting in it.
-func (r *Reviewer) acquireSlot(ctx context.Context, key string, cancel context.CancelCauseFunc, need int64) error {
-	for {
-		if r.checkBudget() && r.checkRuntime(ctx) {
-			r.mu.Lock()
-			if r.active[key] != nil {
-				r.mu.Unlock()
-				return fmt.Errorf("task %s is already running", key)
-			}
-			if r.reservedLocked()+need <= r.capacity {
-				r.claimLocked(key, cancel, need)
-				r.mu.Unlock()
-				return nil
-			}
-			r.mu.Unlock()
-		}
-		select {
-		case <-time.After(taskPoll):
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		}
+// waitTurn queues w for dispatch and returns once dispatch has claimed its memory.
+func (r *Reviewer) waitTurn(ctx context.Context, w *taskWait) error {
+	r.mu.Lock()
+	w.queued = time.Now()
+	r.tasks = append(r.tasks, w)
+	r.mu.Unlock()
+	r.poke()
+	select {
+	case err := <-w.start:
+		return err
+	case <-ctx.Done():
 	}
+	r.mu.Lock()
+	if i := slices.Index(r.tasks, w); i >= 0 {
+		r.tasks = slices.Delete(r.tasks, i, i+1)
+	} else if err := <-w.start; err == nil { // dispatch got there first: it sends under mu
+		r.releaseLocked(w.key)
+	}
+	r.mu.Unlock()
+	r.poke() // whatever this waiter held back may start now
+	return context.Cause(ctx)
 }
 
 func (r *Reviewer) runTask(ctx context.Context, key string, run Run, t Task) (result []byte, code int, err error) {

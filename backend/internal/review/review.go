@@ -181,6 +181,7 @@ type Reviewer struct {
 	st          store
 	active      map[string]context.CancelCauseFunc // running, by PR ID (or task key); see claimLocked
 	reserved    map[string]int64                   // memory each entry of active holds, in bytes
+	tasks       []*taskWait                        // agent tasks waiting their turn, in queue order with st.Queue
 	capacity    int64                              // Docker's memory less review.memory.reserve; 0 until read
 	memRead     bool                               // capacity is current: read since the runtime was last unavailable
 	wake        chan struct{}
@@ -862,7 +863,7 @@ func (r *Reviewer) budgetWait() time.Duration {
 // nothing behind it starts, so a big job can't starve.
 func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 	r.mu.Lock()
-	pending := len(r.st.Queue) > 0
+	pending := len(r.st.Queue) > 0 || len(r.tasks) > 0
 	r.mu.Unlock()
 	if !pending || !r.checkBudget() || !r.checkRuntime(ctx) {
 		return r.budgetWait()
@@ -889,8 +890,27 @@ func (r *Reviewer) dispatch(ctx context.Context) (recheck time.Duration) {
 	}
 	var starts []start
 	errored := false
-	// ponytail: the queue is in Queued order already (jobs are only appended, a replacement keeps its place)
-	for i := 0; i < len(r.st.Queue); {
+	// ponytail: the queue and tasks are each in Queued order already (only appended, a replacing job keeps its place),
+	// so walking them is a merge
+walk:
+	for i, k := 0, 0; i < len(r.st.Queue) || k < len(r.tasks); {
+		if k < len(r.tasks) && (i == len(r.st.Queue) || r.tasks[k].queued.Before(r.st.Queue[i].Queued)) {
+			w := r.tasks[k]
+			switch {
+			case r.active[w.key] != nil:
+				k++ // one run per task ID: not ready, passed over
+			case w.need > r.capacity:
+				r.tasks = slices.Delete(r.tasks, k, k+1)
+				w.start <- fmt.Errorf("needs %.1f GiB of memory, Docker has %.1f GiB (review.memory)", gib(w.need), gib(r.capacity))
+			case r.reservedLocked()+w.need > r.capacity:
+				break walk // the head waits, and everything behind it
+			default:
+				r.tasks = slices.Delete(r.tasks, k, k+1)
+				r.claimLocked(w.key, w.cancel, w.need)
+				w.start <- nil
+			}
+			continue
+		}
 		j := r.st.Queue[i]
 		id := j.PR.Key()
 		wait := time.Until(j.NotBefore)
