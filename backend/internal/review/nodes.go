@@ -37,6 +37,7 @@ type NodeRun struct {
 	} `json:"tokens"`
 	CostUSD float64   `json:"cost_usd,omitempty"`
 	Stack   *StackRun `json:"stack,omitempty"`
+	Mem     *MemPeak  `json:"mem,omitempty"`
 }
 
 const (

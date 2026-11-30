@@ -87,6 +87,7 @@ type Run struct {
 	Overdue   bool          `json:"overdue,omitempty"`   // still running past review.timeout (set by Status)
 	Pipeline  string        `json:"pipeline,omitempty"`
 	Nodes     []NodeRun     `json:"nodes,omitempty"` // a multi-node pipeline's nodes; their files are in nodes/<id>/
+	Mem       *MemPeak      `json:"mem,omitempty"`   // peak container memory, sampled while it ran
 }
 
 // runEvent is an Event of one run, as streamed to subscribers.
@@ -749,6 +750,7 @@ func (r *Reviewer) lose(run Run, err error) {
 // Run starts queued jobs, as Docker's memory allows (see dispatch), until ctx ends.
 // Containers keep running when ctx ends, so a restart can re-attach to them.
 func (r *Reviewer) Run(ctx context.Context) {
+	r.spawn(func() { r.sampleMem(ctx) })
 	for {
 		var recheck <-chan time.Time
 		if d := r.dispatch(ctx); d > 0 {
