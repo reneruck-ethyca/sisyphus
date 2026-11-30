@@ -366,7 +366,7 @@ func TestSkippedStackGivesMemoryBack(t *testing.T) {
 func TestReattachReclaimsMemory(t *testing.T) {
 	f, _ := stackFixture(t, withStack("", config.StackFromWorktree))
 	key := refA.Key()
-	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonCommits, Pipeline: "single"}, Status: Running,
+	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonCommits, Pipeline: "single"}, Status: Running, Stack: &StackRun{Project: "proj-pr-1"},
 		Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r1")}}
 	f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r1", "sisyphus.pr": key}, true, 0, "")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -374,6 +374,36 @@ func TestReattachReclaimsMemory(t *testing.T) {
 	f.r.Reattach(ctx)
 	if res, _ := f.r.Memory(); res != config.GiB(1.5) {
 		t.Errorf("reserved = %d, want agent + stack", res)
+	}
+}
+
+// A run recorded without a stack had skipped it: re-attached, it holds the agent's share alone.
+func TestReattachSkippedStackReclaimsAgent(t *testing.T) {
+	f, _ := stackFixture(t, withStack("", config.StackFromWorktree))
+	key := refA.Key()
+	f.r.st.Runs[key] = []Run{{ID: "r1", Job: Job{PR: f.tr, Reason: ReasonCommits, Pipeline: "single"}, Status: Running,
+		Started: time.Now(), Dir: filepath.Join(f.dir, "runs", "r1")}}
+	f.rt.Seed(map[string]string{"sisyphus": "1", "sisyphus.run": "r1", "sisyphus.pr": key}, true, 0, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); f.r.Wait() })
+	f.r.Reattach(ctx)
+	if res, _ := f.r.Memory(); res != config.GiB(1) {
+		t.Errorf("reserved = %d, want the agent's alone", res)
+	}
+}
+
+func TestReserveAboveDockerMemoryWaits(t *testing.T) {
+	f := newFixture(t, func(c *config.Review) { c.Memory.ReserveGiB = 4 })
+	f.rt.SetMemTotal(config.GiB(2))
+	f.start(t)
+	f.r.Tracked(f.tr)
+	waitFor(t, "runtime error", func() bool { return f.r.RuntimeError() != "" })
+	time.Sleep(50 * time.Millisecond)
+	if e := f.r.RuntimeError(); !strings.Contains(e, "Docker has 2.0 GiB") || !strings.Contains(e, "review.memory.reserve_gib holds back 4.0 GiB") {
+		t.Errorf("runtime error = %q", e)
+	}
+	if st := f.r.Status()[refA.Key()]; len(st.Runs) != 0 || st.Queued == nil {
+		t.Errorf("status = %+v", st)
 	}
 }
 
@@ -934,7 +964,7 @@ func TestForget(t *testing.T) {
 	f.start(t)
 	f.r.Tracked(f.tr)
 	waitFor(t, "container start", f.started(1))
-	f.r.Tracked(other) // queued behind it (max_concurrent 1)
+	f.r.Tracked(other) // queued behind it (room for one run)
 
 	aDir := f.runs()[0].Dir
 	if err := f.r.Forget(context.Background(), refA.Key()); err != nil {

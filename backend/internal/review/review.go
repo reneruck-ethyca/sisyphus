@@ -622,9 +622,13 @@ func (r *Reviewer) Reattach(ctx context.Context) {
 			r.lose(run, errors.New("worktree busy at start"))
 			continue
 		}
+		need := r.need(run.Job)
+		if run.Stack == nil && r.cfg.Repos[run.Job.PR.Repo].Stack != nil { // it skipped its stack
+			need -= config.GiB(r.cfg.Memory.StackGiB)
+		}
 		runCtx, cancel := context.WithCancelCause(ctx)
 		r.mu.Lock()
-		r.claimLocked(id, cancel, r.need(run.Job))
+		r.claimLocked(id, cancel, need)
 		r.mu.Unlock()
 		r.spawn(func() { r.reattach(ctx, runCtx, run, unlock) })
 	}
@@ -783,9 +787,12 @@ func (r *Reviewer) checkRuntime(ctx context.Context) bool {
 		r.mu.Unlock()
 		if !read {
 			var total int64
-			if total, err = r.rt.MemTotal(ctx); err == nil {
+			reserve := config.GiB(r.cfg.Memory.ReserveGiB)
+			if total, err = r.rt.MemTotal(ctx); err == nil && total <= reserve {
+				err = fmt.Errorf("Docker has %.1f GiB, review.memory.reserve_gib holds back %.1f GiB", gib(total), gib(reserve))
+			} else if err == nil {
 				r.mu.Lock()
-				r.capacity, r.memRead = total-config.GiB(r.cfg.Memory.ReserveGiB), true
+				r.capacity, r.memRead = total-reserve, true
 				r.mu.Unlock()
 			}
 		}
