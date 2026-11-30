@@ -251,6 +251,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 			if ctx.Err() != nil {
 				status = Cancelled
 			}
+			slog.Warn("pipeline node failed", "pr", key, "run", base.ID, "node", n.ID, "status", status, "err", err)
 		}
 		pr.update(n.ID, func(x *NodeRun) {
 			x.Status, x.Error, x.Finished, x.Result, x.Stack = status, msg, time.Now(), res, stack

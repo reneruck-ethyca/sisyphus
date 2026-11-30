@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/reneruck/sisyphus/internal/proc"
 )
@@ -177,21 +178,35 @@ var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 // AddDetached checks commit out at dir as a detached worktree of repoDir, with
 // plain git: no branch, and no wtp hooks.
 func AddDetached(ctx context.Context, repoDir, dir, commit string) error {
+	defer lock(repoDir)()
 	_, err := proc.Run(ctx, repoDir, "git", "worktree", "add", "--detach", "--quiet", dir, commit)
 	return err
 }
 
 // RemoveAt force-removes the worktree at dir.
 func RemoveAt(ctx context.Context, repoDir, dir string) error {
+	defer lock(repoDir)()
 	_, err := proc.Run(ctx, repoDir, "git", "worktree", "remove", "--force", dir)
 	return err
 }
 
-// Prune drops git's records of worktrees whose dir is gone. Not while another
-// worktree of repoDir is being added: it may prune that one's half-made record.
+// Prune drops git's records of worktrees whose dir is gone.
 func Prune(ctx context.Context, repoDir string) error {
+	defer lock(repoDir)()
 	_, err := proc.Run(ctx, repoDir, "git", "worktree", "prune")
 	return err
+}
+
+var repoLocks sync.Map // repoDir -> *sync.Mutex
+
+// lock serializes git worktree add/remove/prune per clone: each reads every
+// worktree's admin dir and fails on one another call has half made or removed.
+// ponytail: wtp add/remove (Create, CreateAt, Remove) aren't covered; they'd
+// hold the lock through their hooks.
+func lock(repoDir string) (unlock func()) {
+	m, _ := repoLocks.LoadOrStore(repoDir, &sync.Mutex{})
+	m.(*sync.Mutex).Lock()
+	return m.(*sync.Mutex).Unlock
 }
 
 // List returns the paths of repoDir's worktrees.

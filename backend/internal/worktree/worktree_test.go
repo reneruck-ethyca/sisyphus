@@ -3,8 +3,10 @@ package worktree
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -173,5 +175,34 @@ func TestResetKeepsAMountPoint(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(clone, "src", "bin")); err != nil {
 		t.Fatalf("mount point removed: %v", err)
+	}
+}
+
+// git reads every worktree's admin dir on add and remove, and fails on one
+// another add or remove of the same repo has half made or half removed.
+func TestDetachedWorktreesInParallel(t *testing.T) {
+	ctx := context.Background()
+	_, clone := gittest.Setup(t)
+	head := gittest.Git(t, clone, "rev-parse", "HEAD")
+	errs := make(chan error, 8*20)
+	for round := range 20 {
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Go(func() {
+				dir := filepath.Join(t.TempDir(), fmt.Sprintf("wt-%d-%d", round, i))
+				if err := AddDetached(ctx, clone, dir, head); err != nil {
+					errs <- err
+					return
+				}
+				if err := RemoveAt(ctx, clone, dir); err != nil {
+					errs <- err
+				}
+			})
+		}
+		wg.Wait()
+	}
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
