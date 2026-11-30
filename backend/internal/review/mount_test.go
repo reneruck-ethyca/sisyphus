@@ -16,7 +16,7 @@ func TestSetupRestoresTrackedFilesUnderACacheMount(t *testing.T) {
 	gittest.Commit(t, clone, "c/__init__.py", "x")
 	os.Remove(filepath.Join(clone, "c", "__init__.py")) // an empty volume mounted over c/
 
-	cmd := exec.Command("bash", "-c", setupScript(config.Review{}, config.RepoReview{Cache: []string{"c", "/abs"}}, nil))
+	cmd := exec.Command("bash", "-c", setupScript(config.Review{}, config.RepoReview{Cache: []string{"c", "/abs"}}, nil, ""))
 	cmd.Dir = clone
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)

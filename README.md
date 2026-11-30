@@ -180,7 +180,8 @@ Each run uses the selected CLI headlessly in the repo's image (`make reviewer-im
    (`.venv`, `node_modules`), absolute ones as is (fidesplus keeps uv's and npm's download caches in
    `/sisyphus/cache/`). Then its `setup` runs, each line a step announced and timed in the run log
    (`uv sync`, `npm install`, …; a trailing `\` continues a line), each in its own shell under
-   `setup_step_timeout`; a failing or timed-out step fails the run;
+   `setup_step_timeout`; a failing or timed-out step fails the run. Runs share those volumes, so setup
+   holds a per-repo lock (`/sisyphus/lock`, another volume): one run installs into them at a time;
 2. The selected CLI gets the rendered prompt (`prompt.md` in the run dir): Claude uses
    `claude -p --output-format stream-json --verbose --dangerously-skip-permissions --model … --max-turns …`;
    Codex uses `codex exec --json --dangerously-bypass-approvals-and-sandbox --model … -` (the container is the sandbox; Codex's own can't start inside Docker). The selected profile also supplies its

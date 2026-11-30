@@ -148,6 +148,12 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, c), Target: target})
 		owned = append(owned, target)
 	}
+	lock := ""
+	if len(repo.Cache) > 0 { // the runs share these volumes: one setup at a time writes them
+		mounts = append(mounts, container.Mount{Source: volumeName(q.Repo, setupLockDir), Target: setupLockDir})
+		owned = append(owned, setupLockDir)
+		lock = setupLockDir + "/setup"
+	}
 	mounts = append(mounts,
 		container.Mount{Source: filepath.Join(q.Dir, "out"), Target: "/out"},
 		container.Mount{Source: filepath.Join(q.Dir, "prompt.md"), Target: "/sisyphus/prompt.md", ReadOnly: true},
@@ -190,7 +196,7 @@ func buildSpec(ctx context.Context, cfg config.Review, q specReq) (container.Spe
 	}
 	return container.Spec{
 		Network: q.Network, Name: q.Name, ShmSize: "1g",
-		Image: repo.Image, Command: []string{"bash", "-c", script(cfg, repo, owned, agent, q.Gate, q.BeforeAgent)}, Env: env, EnvFiles: envFiles,
+		Image: repo.Image, Command: []string{"bash", "-c", script(cfg, repo, owned, lock, agent, q.Gate, q.BeforeAgent)}, Env: env, EnvFiles: envFiles,
 		Mounts: mounts, Workdir: workdir, Labels: q.Labels,
 	}, nil
 }
@@ -207,8 +213,8 @@ const (
 
 // script is the container's command: own the volumes, run the repo's setup,
 // with gate wait for the host, then the agent headless on the rendered prompt.
-func script(cfg config.Review, repo config.RepoReview, owned []string, agent config.Agent, gate bool, beforeAgent string) string {
-	s := setupScript(cfg, repo, owned)
+func script(cfg config.Review, repo config.RepoReview, owned []string, lock string, agent config.Agent, gate bool, beforeAgent string) string {
+	s := setupScript(cfg, repo, owned, lock)
 	if gate {
 		s += fmt.Sprintf("echo %s\nuntil [ -e /out/%s ]; do sleep 0.2; done\nrm -f /out/%s\n", shellQuote(setupDone), gateFile, gateFile)
 	}
@@ -293,11 +299,21 @@ func prepareCodexHome(home string) error { // config.Load always sets it
 	return nil
 }
 
-func setupScript(cfg config.Review, repo config.RepoReview, owned []string) string {
+// setupLockDir is a per-repo volume holding the lock that setup takes: concurrent runs
+// installing into the same empty cache volumes corrupt each other.
+const setupLockDir = "/sisyphus/lock"
+
+// setupScript runs the repo's setup steps; lock, when set, is the file whose flock it
+// holds for them. ponytail: the whole setup is serialized per repo, even a warm one where
+// every install is a no-op; lock per step if queued runs wait too long.
+func setupScript(cfg config.Review, repo config.RepoReview, owned []string, lock string) string {
 	var sb strings.Builder
 	sb.WriteString("set -eo pipefail\n")
 	for _, d := range owned {
 		fmt.Fprintf(&sb, "sudo -n chown \"$(id -u):$(id -g)\" %s 2>/dev/null || true\n", shellQuote(d))
+	}
+	if lock != "" {
+		fmt.Fprintf(&sb, "exec 9>%s\nflock 9 || echo '── sisyphus: setup runs unlocked (flock failed)'\n", shellQuote(lock))
 	}
 	// A cache volume over a dir with tracked files hides them (or shows another
 	// branch's): put HEAD's back, so the agent doesn't see them deleted or changed.
@@ -317,6 +333,9 @@ echo "── sisyphus: took $((SECONDS-t))s"
 [ $rc -eq 0 ] || exit $rc
 `, shellQuote("── sisyphus: setup: "+label+" ──"), limit, shellQuote(step),
 			shellQuote("── sisyphus: timed out after "+cfg.StepTimeout.String()+" (setup_step_timeout)"))
+	}
+	if lock != "" {
+		sb.WriteString("exec 9>&-\n")
 	}
 	return sb.String()
 }
