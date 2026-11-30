@@ -56,6 +56,15 @@ func TestApplySampleNodes(t *testing.T) {
 	}
 }
 
+func TestApplySampleNodeStack(t *testing.T) {
+	r := newFixture(t).r
+	memRun(r, Run{ID: "r1", Nodes: []NodeRun{{ID: "n", Status: Running, Container: "nodectr1", Stack: &StackRun{Project: "proj-n"}}}})
+	r.applySample([]container.Stat{{ID: "x", Name: "proj-n-db-1", Mem: oneGiB}, {ID: "y", Name: "proj-n-web-1", Mem: 2 * oneGiB}})
+	if m := memOf(r).Nodes[0].Mem; m == nil || m.Stack != 3*oneGiB {
+		t.Fatalf("mem = %+v", m)
+	}
+}
+
 func TestSamplerIdleWhenNothingActive(t *testing.T) {
 	f := newFixture(t)
 	old := memEvery

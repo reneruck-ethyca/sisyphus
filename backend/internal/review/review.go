@@ -507,7 +507,7 @@ func (r *Reviewer) retry(run Run) {
 func (r *Reviewer) requeue(j Job) bool {
 	r.mu.Lock()
 	queued := slices.ContainsFunc(r.st.Queue, func(q Job) bool { return q.PR.Key() == j.PR.Key() })
-	if !queued { // checked and added under one lock
+	if !queued { // checked and added under one lock; it goes to the back, which the dispatch merge walk relies on
 		j.Queued = time.Now()
 		r.st.Queue = append(r.st.Queue, j)
 		r.saveLocked()
@@ -751,6 +751,7 @@ func (r *Reviewer) lose(run Run, err error) {
 // Containers keep running when ctx ends, so a restart can re-attach to them.
 func (r *Reviewer) Run(ctx context.Context) {
 	r.spawn(func() { r.sampleMem(ctx) })
+	r.checkRuntime(ctx) // reads Docker's memory so the meter shows while idle; a failure is retried later
 	for {
 		var recheck <-chan time.Time
 		if d := r.dispatch(ctx); d > 0 {
@@ -942,7 +943,11 @@ walk:
 			slog.Error("review can never start", "pr", id, "err", run.Error)
 			continue
 		}
-		if _, multi := r.multiNode(j); multi && r.pipelineActiveLocked(j.PR.Repo) || r.reservedLocked()+need > r.capacity {
+		if _, multi := r.multiNode(j); multi && r.pipelineActiveLocked(j.PR.Repo) {
+			i++ // one pipeline run per repo: not ready, passed over
+			continue
+		}
+		if r.reservedLocked()+need > r.capacity {
 			break // the head waits, and everything behind it
 		}
 		r.st.Queue = slices.Delete(r.st.Queue, i, i+1)

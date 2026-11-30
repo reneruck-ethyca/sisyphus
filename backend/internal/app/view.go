@@ -213,7 +213,7 @@ func (b Board) NeedsCount() int {
 	return len(b.NeedsHuman()) + len(b.Failing()) + len(b.AwaitingYou())
 }
 
-// Queued counts the PRs waiting for a run slot.
+// Queued counts the PRs waiting for memory to start.
 func (b Board) Queued() (n int) {
 	for _, p := range b.PRs {
 		if p.Review.State == review.StateQueued {

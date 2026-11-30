@@ -45,7 +45,7 @@ TLM is a new mode inside the sisyphus repo (`internal/lastmile`, next to `intern
 later only if the two diverge.
 
 - **One budget.** Reviews and fixes draw on the same subscription window and the same Docker host.
-  Two daemons would compete for `review.five_hour_percent` and `review.max_concurrent` without
+  Two daemons would compete for `review.five_hour_percent` and `review.memory` (Docker memory) without
   knowing about each other.
 - **Reused as-is:** `internal/github`, `internal/container`, `internal/worktree` (with its lock),
   local stacks, run records, re-attach after restart, retries, the dashboard, evals, the hook runner.

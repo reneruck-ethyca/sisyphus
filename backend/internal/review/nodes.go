@@ -295,6 +295,7 @@ func (pr *pipelineRun) node(ctx context.Context, n config.PipelineNode, k int, o
 		if err != nil {
 			return err
 		}
+		pr.update(n.ID, func(x *NodeRun) { x.Stack = stack }) // so the sampler can match its containers while it runs
 	}
 
 	role, file := n.Prompt, ""

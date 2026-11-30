@@ -387,6 +387,11 @@ func TestPanelStacks(t *testing.T) {
 	if len(offsets) != 2 || offsets["pr-1-claude-adv"] == "" || offsets["pr-1-claude-adv"] == offsets["pr-1-codex-adv"] {
 		t.Fatalf("stack ups = %+v", sh.ups())
 	}
+	for _, n := range f.runs()[0].Nodes { // recorded while running, for the sampler
+		if strings.HasSuffix(n.ID, "-adv") && (n.Stack == nil || n.Stack.Project == "") {
+			t.Errorf("node %s has no stack in the record while running", n.ID)
+		}
+	}
 	for _, id := range reviewers {
 		_, s := f.nodeContainer(t, id)
 		want := ""

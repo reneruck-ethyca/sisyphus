@@ -409,25 +409,33 @@ func TestReserveAboveDockerMemoryWaits(t *testing.T) {
 
 // Pipeline runs of one repo share its cache volumes: one at a time.
 func TestOnePipelinePerRepo(t *testing.T) {
-	f := panelFixture(t)
+	f := panelFixture(t, func(c *config.Review) { c.Repos["ethyca/b"] = config.RepoReview{Image: "img:1", Pipeline: "single"} })
 	f.rt.SetMemTotal(config.GiB(10))
 	second := f.tr
 	second.Number = 2
 	f.start(t)
 	f.r.Tracked(f.tr)
 	f.r.Tracked(second)
-	waitFor(t, "first panel", f.started(4))
+	f.r.Tracked(f.pr(3)) // behind the blocked second panel: passed over, not held back
+	waitFor(t, "first panel and the single review", f.started(5))
 	time.Sleep(50 * time.Millisecond)
-	if got := f.startedFor(); len(got) != 4 || slices.Contains(got, second.Key()) {
+	if got := f.startedFor(); len(got) != 5 || slices.Contains(got, second.Key()) || !slices.Contains(got, "ethyca/b#3") {
 		t.Fatalf("started %q", got)
 	}
 	if err := f.r.Cancel(refA.Key()); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "second panel", func() bool { return len(f.rt.Started()) == 8 })
-	if got := f.startedFor()[4:]; slices.ContainsFunc(got, func(pr string) bool { return pr != second.Key() }) {
+	waitFor(t, "second panel", func() bool { return len(f.rt.Started()) == 9 })
+	if got := f.startedFor()[5:]; slices.ContainsFunc(got, func(pr string) bool { return pr != second.Key() }) {
 		t.Fatalf("started %q", got)
 	}
+}
+
+func TestMemoryReadWhenIdle(t *testing.T) {
+	f := newFixture(t)
+	f.rt.SetMemTotal(config.GiB(3))
+	f.start(t)
+	waitFor(t, "capacity", func() bool { _, c := f.r.Memory(); return c > 0 })
 }
 
 func TestHeadMismatchIsAnError(t *testing.T) {
@@ -551,7 +559,7 @@ func TestJobsWaitForRuntime(t *testing.T) {
 	}
 }
 
-// A broken `docker wait` must not hold the worktree (and the only run slot) until
+// A broken `docker wait` must not hold the worktree (and the memory) until
 // the container happens to exit.
 func TestWaitErrorReleasesWorktree(t *testing.T) {
 	f := newFixture(t)
