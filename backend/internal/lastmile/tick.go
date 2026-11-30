@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/reneruck/sisyphus/internal/github"
@@ -16,7 +17,12 @@ import (
 	"github.com/reneruck/sisyphus/internal/worktree"
 )
 
-// Run ticks every lastmile.interval and on Kick until ctx is done.
+// tickWorkers bounds how many handoffs move along at once.
+// ponytail: fixed; make it a setting if GitHub rate limits or the host's git load call for it.
+const tickWorkers = 4
+
+// Run ticks every lastmile.interval and on Kick until ctx is done. A tick doesn't
+// wait for its handoffs, so one that hangs holds up only itself.
 func (m *Manager) Run(ctx context.Context) {
 	m.mu.Lock()
 	m.life = ctx
@@ -30,38 +36,64 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
-		m.tick(ctx)
+		m.dispatch(ctx)
 	}
 }
 
-// tick moves each open handoff along, one at a time. A failure stays with its
-// handoff (Error) and never stops the others.
-func (m *Manager) tick(ctx context.Context) {
+// tick moves each open handoff along and waits for them.
+func (m *Manager) tick(ctx context.Context) { m.dispatch(ctx).Wait() }
+
+// dispatch moves each open handoff along, up to tickWorkers at a time; one still
+// in flight from an earlier tick is skipped. A failure stays with its handoff
+// (Error) and never stops the others.
+func (m *Manager) dispatch(ctx context.Context) *sync.WaitGroup {
+	var wg sync.WaitGroup
 	for _, h := range m.List() {
 		if Terminal(h.State) {
 			continue
 		}
-		if ctx.Err() != nil {
-			return
+		if _, busy := m.ticking.LoadOrStore(h.ID, true); busy {
+			continue
 		}
-		next := h
-		next.Error = ""
-		finished, err := m.advance(ctx, &next)
-		if err != nil {
-			slog.Warn("lastmile tick failed", "id", h.ID, "err", err)
-			next.Error = err.Error()
-		}
-		m.judge(&next)
-		changed := !reflect.DeepEqual(h, next)
-		if changed && !m.commit(ctx, h, next) {
-			continue // a finished run stays in memory: the next tick applies it to the fresh handoff
-		}
-		if finished {
-			m.running.drop(h.ID)
-		}
-		if changed {
-			m.afterCommit(ctx, h, next)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer m.ticking.Delete(h.ID)
+			select {
+			case m.slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-m.slots }()
+			if cur, ok := m.Get(h.ID); ok && !Terminal(cur.State) { // it may have changed while waiting for a slot
+				m.tickOne(ctx, cur)
+			}
+		}()
+	}
+	return &wg
+}
+
+func (m *Manager) tickOne(ctx context.Context, h Handoff) {
+	if ctx.Err() != nil {
+		return
+	}
+	next := h
+	next.Error = ""
+	finished, err := m.advance(ctx, &next)
+	if err != nil {
+		slog.Warn("lastmile tick failed", "id", h.ID, "err", err)
+		next.Error = err.Error()
+	}
+	m.judge(&next)
+	changed := !reflect.DeepEqual(h, next)
+	if changed && !m.commit(ctx, h, next) {
+		return // a finished run stays in memory: the next tick applies it to the fresh handoff
+	}
+	if finished {
+		m.running.drop(h.ID)
+	}
+	if changed {
+		m.afterCommit(ctx, h, next)
 	}
 }
 

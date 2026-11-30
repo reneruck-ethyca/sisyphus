@@ -37,6 +37,8 @@ type Manager struct {
 	assessing sync.Map // handoff ids with an assessment in flight
 
 	running runs            // agent runs in flight, by handoff id
+	ticking sync.Map        // handoff ids a tick is moving along
+	slots   chan struct{}   // tickWorkers of them
 	life    context.Context // Run's context, for runs started outside a tick; guarded by mu
 	wg      sync.WaitGroup  // their goroutines
 
@@ -53,7 +55,7 @@ type storeFile struct {
 // New loads the handoffs saved in stateDir/lastmile.json.
 func New(cfg config.Config, gh GitHub, locks *tracker.Locks, stateDir string) (*Manager, error) {
 	m := &Manager{GH: gh, cfg: cfg, locks: locks, path: filepath.Join(stateDir, "lastmile.json"),
-		runHook: tracker.RunHook, kick: make(chan struct{}, 1), now: time.Now,
+		runHook: tracker.RunHook, kick: make(chan struct{}, 1), slots: make(chan struct{}, tickWorkers), now: time.Now,
 		removeWT: func(ctx context.Context, repoDir, branch string) error {
 			return worktree.Remove(ctx, repoDir, branch, true)
 		}}

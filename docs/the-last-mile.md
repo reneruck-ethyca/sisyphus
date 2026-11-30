@@ -129,6 +129,11 @@ needs-human sent by CI ──(CI green again)──→ pr-open
 closed by a human ──→ closed ✖
 ```
 
+**Handoffs tick independently.** A tick hands each open handoff to a pool of four workers and doesn't wait
+for them; a handoff still in flight from an earlier tick is skipped. A handoff that hangs (a stuck git or
+GitHub call) holds up only itself. Each tick's change is stored per handoff (the `Gen` check, §5), so
+concurrent handoffs never overwrite each other.
+
 **What the harness does on every tick, with no agent involved:**
 - builds the PR snapshot: head, checks, failed job logs, threads since the last cursor,
   mergeability, base drift
@@ -879,3 +884,10 @@ None right now.
   lockfile points at Resume with instructions (which opens those to the conflict agent), while CI and hook config
   says to rebase by hand. The "no human reviewers" warning points at the Reviewers card and clears once a human is
   on the PR.
+- **2026-11-30:** Handoffs tick in parallel, and git calls no longer hang on a detached child. The tick moved
+  handoffs one at a time, so when `git fetch` on fidesplus#7728 left its background `git maintenance run --auto`
+  holding the output pipe, `cmd.Wait` never returned (the 15-minute timeout only kills the already-exited git) and
+  every later handoff stalled for over an hour, including a fresh handoff that never got its PR. Now every
+  host command stops waiting for its pipes 10 seconds after it exits (`WaitDelay`, and a success that only
+  tripped it counts as success), and a tick dispatches handoffs to four workers without waiting, skipping any
+  still in flight (§4).

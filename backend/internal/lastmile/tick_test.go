@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -538,5 +539,53 @@ func TestPendingEditListsReviewersOnThePR(t *testing.T) {
 	}
 	if v := m.Views(); !reflect.DeepEqual(v[0].Reviewing, []string{"carol", "ethycabot", "bob", "erin"}) {
 		t.Errorf("reviewing = %v", v[0].Reviewing)
+	}
+}
+
+// stuckGH hangs PRView of one PR until release is closed.
+type stuckGH struct {
+	*FakeGitHub
+	stuck   github.PRRef
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (g *stuckGH) PRView(ctx context.Context, ref github.PRRef) (github.PRSnapshot, error) {
+	if ref == g.stuck {
+		g.calls.Add(1)
+		<-g.release
+	}
+	return g.FakeGitHub.PRView(ctx, ref)
+}
+
+// A handoff that hangs holds up neither the others nor the next tick, which
+// leaves it alone while it's still in flight.
+func TestTickHungHandoffBlocksNoOther(t *testing.T) {
+	t.Parallel()
+	m, gh, _, stuckID := opened(t, Request{})
+	g := &stuckGH{FakeGitHub: gh, stuck: prRef, release: make(chan struct{})}
+	m.GH = g
+	other := filepath.Join(t.TempDir(), "y")
+	gittest.Git(t, m.must(t, stuckID).Worktree, "worktree", "add", "-b", "feature/y", other)
+	gh.NextPR = github.PRRef{Repo: prRef.Repo, Number: 8}
+	h, err := m.Handoff(context.Background(), Request{Worktree: other, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := m.dispatch(context.Background())
+	deadline := time.Now().Add(10 * time.Second)
+	for m.must(t, h.ID).PRNumber == 0 {
+		if time.Now().After(deadline) {
+			close(g.release)
+			t.Fatal("the other handoff's PR never opened while the first hung")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	m.dispatch(context.Background()).Wait()
+	close(g.release)
+	first.Wait()
+	if n := g.calls.Load(); n != 1 {
+		t.Errorf("the hung handoff was read %d times, want once", n)
 	}
 }
