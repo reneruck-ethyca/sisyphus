@@ -100,6 +100,7 @@ place (same PID, so the LaunchAgent is happy; review containers are re-attached)
 | `review.plugins_volume` | `sisyphus-claude-plugins` | Docker volume mounted as Claude's `plugins/` |
 | `review.timeout` | `60m` | reviews longer than this are flagged in the UIs, never stopped; lastmile fix tasks are stopped |
 | `review.max_concurrent` | `2` | review containers at a time |
+| `review.memory` | `{"agent_gib":2,"stack_gib":5,"reserve_gib":2}` | memory reserved per agent container, per compose stack, and kept free for the host. Sizes are reservations, like Kubernetes requests, used for scheduling; no container limits are set |
 | `review.five_hour_percent` | `0` (none) | share of each 5-hour subscription window reviews may use; past it, new reviews wait for the reset |
 | `review.cleanup` | `true` | after each run, reset worktrees sisyphus created to the reviewed head |
 | `review.setup_step_timeout` | `20m` | each setup step; past it the step is killed and the run fails |

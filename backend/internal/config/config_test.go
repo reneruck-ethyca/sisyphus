@@ -61,7 +61,6 @@ func TestLoadConfigReview(t *testing.T) {
 		t.Errorf("repos = %+v (added repos merge with the defaults)", r.Repos)
 	}
 	for _, bad := range []string{
-		`{"review": {"max_concurrent": 0}}`,
 		`{"review": {"repos": {"x/y": {"image": ""}}}}`,
 		`{"review": {"repos": {"x/y": {"image": "i", "cache": ["../outside"]}}}}`,
 		`{"review": {"repos": {"x/y": {"image": "i", "workdir": "relative"}}}}`,
@@ -138,7 +137,7 @@ func TestSettings(t *testing.T) {
 	before, _ := os.ReadFile(p)
 	for _, bad := range []map[string]any{
 		{"interval": "soon"},
-		{"review.max_concurrent": 0}, {"review.five_hour_percent": 101},
+		{"review.five_hour_percent": 101},
 		{"review.max_turns": "many"},
 		{"state_file": "/elsewhere"},
 		// Paths mounted into or copied for review containers are file-only.
@@ -314,7 +313,7 @@ func TestPipelineConfig(t *testing.T) {
 	for _, tc := range []struct {
 		name, cfg, wantErr string
 	}{
-		{"panel", `{"review":{"max_concurrent":4,"pipeline":"panel","pipelines":{"panel":` + panelJSON + `}}}`, ""},
+		{"panel", `{"review":{"pipeline":"panel","pipelines":{"panel":` + panelJSON + `}}}`, ""},
 		{"file prompt", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "~/mine.md", "review", "") + `]}}}}`, ""},
 		{"repo override", `{"review":{"repos":{"o/r":{"image":"i","pipeline":"p"}},"pipelines":{"p":{"nodes":[` + rev + `]}}}}`, ""},
 		{"unknown default", `{"review":{"pipeline":"nope"}}`, `"nope"`},
@@ -325,7 +324,7 @@ func TestPipelineConfig(t *testing.T) {
 		{"cycle", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", `,"needs":["b"]`) + `,` + node("b", "normal", "findings", `,"needs":["a"]`) + `,` + rev + `]}}}}`, `"p"`},
 		{"unknown prompt", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "~/missing.md", "review", "") + `]}}}}`, `"p"`},
 		{"bad output", `{"review":{"pipelines":{"p":{"nodes":[` + node("r", "review", "report", "") + `]}}}}`, `"p"`},
-		{"too wide", `{"review":{"max_concurrent":2,"pipelines":{"p":` + panelJSON + `}}}`, `"p"`},
+		{"wide pipeline, no slots", `{"review":{"pipelines":{"p":` + panelJSON + `}}}`, ""},
 		{"min_needs too big", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":2`) + `]}}}}`, `"p"`},
 		{"min_needs negative", `{"review":{"pipelines":{"p":{"nodes":[` + node("a", "normal", "findings", "") + `,` + node("r", "synthesize", "review", `,"needs":["a"],"min_needs":-1`) + `]}}}}`, `"p"`},
 		{"multi-node single", `{"review":{"pipelines":{"single":{"nodes":[` + node("a", "normal", "findings", "") + `,` + rev + `]}}}}`, `"single"`},
@@ -380,5 +379,41 @@ func TestPipelineConfig(t *testing.T) {
 	}
 	if g := cfg.Review.Pipelines["p"].Graph(); len(g) != 1 || g[0].ID != "r" {
 		t.Errorf("graph = %+v", g)
+	}
+}
+
+func loadJSON(t *testing.T, body string) (Config, error) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "c.json")
+	os.WriteFile(p, []byte(body), 0o644)
+	return Load(p)
+}
+
+func TestMemoryDefaults(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := loadJSON(t, `{}`)
+	if err != nil || cfg.Review.Memory != (Memory{AgentGiB: 2, StackGiB: 5, ReserveGiB: 2}) {
+		t.Fatalf("memory = %+v, err %v", cfg.Review.Memory, err)
+	}
+}
+
+func TestMemoryRejectsNonPositive(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct{ cfg, key string }{
+		{`{"review":{"memory":{"agent_gib":0}}}`, "agent_gib"},
+		{`{"review":{"memory":{"stack_gib":-1}}}`, "stack_gib"},
+	} {
+		if _, err := loadJSON(t, tc.cfg); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Errorf("%s: err = %v, want one naming %s", tc.cfg, err, tc.key)
+		}
+	}
+	if _, err := loadJSON(t, `{"review":{"memory":{"reserve_gib":0}}}`); err != nil {
+		t.Errorf("reserve_gib 0 should load: %v", err)
+	}
+}
+
+func TestGiB(t *testing.T) {
+	if GiB(0.5) != 1<<29 {
+		t.Fatalf("GiB(0.5) = %d", GiB(0.5))
 	}
 }

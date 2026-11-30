@@ -247,7 +247,8 @@ type Review struct {
 	ClaudeSettings string                `json:"claude_settings"` // settings.json given to the agent ("" = none)
 	PluginsVolume  string                `json:"plugins_volume"`  // Docker volume with Claude plugins ("" = none)
 	Timeout        Duration              `json:"timeout"`         // reviews past this are flagged, never stopped; lastmile tasks are stopped
-	MaxConcurrent  int                   `json:"max_concurrent"`
+	MaxConcurrent  int                   `json:"max_concurrent"`  // legacy run slots until memory scheduling replaces them
+	Memory         Memory                `json:"memory"`
 	FiveHourPct    float64               `json:"five_hour_percent"`  // share of each 5-hour subscription window reviews may use; 0 = no limit
 	Cleanup        bool                  `json:"cleanup"`            // reset worktrees sisyphus created after each run
 	StackFrom      string                `json:"stack_from"`         // where stacks start: "worktree" (PR code on the host) | "safe"
@@ -304,11 +305,21 @@ func (r Review) PipelineFor(repo string) (string, Pipeline) {
 	return name, Pipeline{Nodes: []PipelineNode{{ID: "review", Prompt: "review", Output: "review"}}}
 }
 
+// Memory sizes are scheduling reservations (like Kubernetes requests), not container limits.
+type Memory struct {
+	AgentGiB   float64 `json:"agent_gib"`   // one agent container
+	StackGiB   float64 `json:"stack_gib"`   // one compose stack
+	ReserveGiB float64 `json:"reserve_gib"` // kept free for the host
+}
+
+// GiB converts gibibytes to bytes.
+func GiB(f float64) int64 { return int64(f * (1 << 30)) }
+
 // nodeID: ids name dirs, containers and compose projects. A leading _ is out,
 // so _meta (mounted beside the inputs) can't be one.
 var nodeID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 
-func (p Pipeline) check(defaultAgent Agent, maxConcurrent int) error {
+func (p Pipeline) check(defaultAgent Agent) error {
 	g := p.Graph()
 	if err := pipeline.Validate(g); err != nil {
 		return err
@@ -361,9 +372,6 @@ func (p Pipeline) check(defaultAgent Agent, maxConcurrent int) error {
 	}
 	if needed[reviews] {
 		return fmt.Errorf("the %q node (%s) must not be needed by another node", "review", reviews)
-	}
-	if w := pipeline.Width(g); w > maxConcurrent {
-		return fmt.Errorf("runs %d nodes at once but max_concurrent is %d", w, maxConcurrent)
 	}
 	return nil
 }
@@ -659,6 +667,9 @@ func parse(path string, b []byte) (Config, error) {
 	if cfg.Interval.Duration <= 0 || cfg.HookTimeout.Duration <= 0 {
 		return cfg, fmt.Errorf("config %s: interval and hook_timeout must be positive", path)
 	}
+	if cfg.Review.MaxConcurrent < 1 {
+		cfg.Review.MaxConcurrent = 2
+	}
 	if err := cfg.Review.check(); err != nil {
 		return cfg, fmt.Errorf("config %s: review: %w", path, err)
 	}
@@ -685,6 +696,7 @@ func defaults() Config {
 			PluginsVolume: "sisyphus-claude-plugins",
 			Timeout:       Duration{60 * time.Minute},
 			MaxConcurrent: 2,
+			Memory:        Memory{AgentGiB: 2, StackGiB: 5, ReserveGiB: 2},
 			Cleanup:       true,
 			StackFrom:     StackFromWorktree,
 			StepTimeout:   Duration{20 * time.Minute},
@@ -734,14 +746,23 @@ func (r Review) check() error {
 	if r.StepTimeout.Duration <= 0 || r.Retries < 0 || r.RetryBackoff.Duration <= 0 {
 		return errors.New("needs a positive setup_step_timeout and retry_backoff, and retries >= 0")
 	}
-	if r.MaxTurns < 1 || r.Timeout.Duration <= 0 || r.MaxConcurrent < 1 {
-		return errors.New("needs max_turns >= 1, a positive timeout and max_concurrent >= 1")
+	if r.MaxTurns < 1 || r.Timeout.Duration <= 0 {
+		return errors.New("needs max_turns >= 1 and a positive timeout")
+	}
+	if r.Memory.AgentGiB <= 0 {
+		return errors.New("memory.agent_gib must be positive")
+	}
+	if r.Memory.StackGiB <= 0 {
+		return errors.New("memory.stack_gib must be positive")
+	}
+	if r.Memory.ReserveGiB < 0 {
+		return errors.New("memory.reserve_gib must not be negative")
 	}
 	if name, _ := r.PipelineFor(""); r.Pipelines[name].Nodes == nil && name != "single" {
 		return fmt.Errorf("pipeline %q is not defined", name)
 	}
 	for name, p := range r.Pipelines {
-		if err := p.check(r.Agent, r.MaxConcurrent); err != nil {
+		if err := p.check(r.Agent); err != nil {
 			return fmt.Errorf("pipelines[%q]: %w", name, err)
 		}
 		if name == "single" && len(p.Nodes) != 1 { // re-reviews run "single" in one container
