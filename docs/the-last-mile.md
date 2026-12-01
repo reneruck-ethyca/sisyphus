@@ -171,7 +171,7 @@ The one read model everything uses, built by the harness and given to agents as 
 - review decision, approvals and whether they're stale (commits after the approval)
 - review threads, unresolved and new since the cursor, each author marked human or bot, with
   TLM's reply count per bot thread
-- PR body, and whether a human edited it since TLM last wrote it
+- PR body
 - requested reviewers: who TLM requested, who's currently requested, who was removed
 - check runs, plus the log tail of each failed job (led by the key lines above it: pytest's FAILED/E lines, `##[error]`), with a failure fingerprint
 - base branch, how far behind it is, stack parent and children
@@ -238,9 +238,9 @@ Keep sisyphus's model (the container never touches `.git`) and add a controlled 
   polite acknowledgement. Only real fixes and real disagreements get a reply.
 - **PR body.** The review-response and fix agents may return a new body with a reason when their
   changes alter what the PR does (scope, approach, steps to confirm). The host applies it with
-  `gh pr edit`, keeps the repo's template sections, and logs the reason. If a human edited the
-  body since TLM last wrote it, TLM doesn't overwrite it and posts the proposed change as a PR
-  comment instead.
+  `gh pr edit`, keeps the repo's template sections, and logs the reason. It overwrites whatever is there, a
+  human's edits included; only a proposal that drops a `## ` section of the current body goes out as a
+  PR comment instead (revised 2026-12-01).
 - **Thread resolution stays with reviewers.** TLM replies "fixed in `<sha>`" and leaves resolving to
   the reviewer, at least at first.
 - **Stopping rules:**
@@ -903,3 +903,8 @@ None right now.
   unpushed commits, and every resume or rebase hit the same check again. A worktree on `stack_head` (the PR head TLM
   last saw from GitHub) now counts as pushed too. A worktree with real local commits still goes needs-human, and the
   reason now names the commit and says to push or drop it.
+- **2026-12-01:** PR body: TLM no longer tracks the description it last wrote and overwrites the body whenever an
+  agent proposes one, human edits included. The "don't overwrite a human's edit" rule (2026-11-05) never fired as
+  meant: TLM recorded a baseline only for PRs it opened itself, so on every adopted PR each proposal went out as a
+  comment and the description never changed. The guard that keeps every `## ` section of the current body stays.
+  `last_body_written` and the snapshot's `body_edited` are gone.

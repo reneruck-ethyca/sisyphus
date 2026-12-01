@@ -40,7 +40,6 @@ func reviewFixture(t *testing.T, autonomy string, tasks *fakeTasks, in github.In
 	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", HeadSHA: head, Author: "me", BaseRef: "main", Body: "## Summary\nold",
 		Checks: []github.Check{chk("unit", "COMPLETED", "SUCCESS")}}
 	gh.InboxData = in
-	m.set(t, id, func(h *Handoff) { h.LastBodyWritten = "## Summary\nold" })
 	return m, gh, id
 }
 
@@ -365,19 +364,16 @@ func TestBodyGuard(t *testing.T) {
 	const old = "## Summary\nold\n\n## Steps\n1. go\n"
 	cases := []struct {
 		name, current, proposal string
-		edited                  bool // the PR body is not LastBodyWritten
 		wantEdit                bool
 		wantComment             string
 	}{
-		{"ok", old, "## Summary\nnew\n\n## Steps\n1. go\n2. more\n", false, true, ""},
-		{"crlf roundtrip", strings.ReplaceAll(old, "\n", "\r\n"), "## Summary\nnew\n\n## Steps\nx", false, true, ""},
-		{"human edit", old + "\nhuman note", "## Summary\nnew\n\n## Steps\nx", true, false, "someone edited the description"},
-		{"missing heading", old, "## Summary\nnew", false, false, "drops a section"},
+		{"ok", old, "## Summary\nnew\n\n## Steps\n1. go\n2. more\n", true, ""},
+		{"human edit", old + "\nhuman note", "## Summary\nnew\n\n## Steps\nx", true, ""},
+		{"missing heading", old, "## Summary\nnew", false, "drops a section"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			m, gh, id := reviewFixture(t, "address-reviews", &fakeTasks{}, github.Inbox{})
-			m.set(t, id, func(h *Handoff) { h.LastBodyWritten = old })
 			s := gh.Snapshots[prRef.Key()]
 			s.Body = c.current
 			gh.Snapshots[prRef.Key()] = s
@@ -385,13 +381,13 @@ func TestBodyGuard(t *testing.T) {
 			var fx effects
 			m.applyBody(context.Background(), m.must(t, id), c.proposal, "scope changed", &fx)
 			edited := len(gh.Edits) > edits && gh.Edits[len(gh.Edits)-1].Body != nil
-			if edited != c.wantEdit || (c.wantEdit && (*gh.Edits[len(gh.Edits)-1].Body != c.proposal || fx.body == nil)) {
+			if edited != c.wantEdit || (c.wantEdit && *gh.Edits[len(gh.Edits)-1].Body != c.proposal) {
 				t.Fatalf("edited %v, edits %+v", edited, gh.Edits)
 			}
 			if c.wantComment == "" && len(gh.Comments) != 0 {
 				t.Errorf("comment posted: %q", gh.Comments)
 			}
-			if c.wantComment != "" && (len(gh.Comments) != 1 || !strings.Contains(gh.Comments[0], c.wantComment) || !strings.Contains(gh.Comments[0], c.proposal) || fx.body != nil || len(fx.posted) != 1) {
+			if c.wantComment != "" && (len(gh.Comments) != 1 || !strings.Contains(gh.Comments[0], c.wantComment) || !strings.Contains(gh.Comments[0], c.proposal) || len(fx.posted) != 1) {
 				t.Errorf("comments = %q fx %+v", gh.Comments, fx)
 			}
 		})
@@ -402,7 +398,6 @@ func TestCIFixBodyUpdate(t *testing.T) {
 	t.Parallel()
 	tasks := &fakeTasks{edit: writeA, result: `{"summary":"fix","confidence":"high","body":"## Summary\nnew","body_reason":"approach changed"}`}
 	m, gh, id, _ := redFixture(t, tasks)
-	m.set(t, id, func(h *Handoff) { h.LastBodyWritten = "## Summary\nold" })
 	s := gh.Snapshots[prRef.Key()]
 	s.Body = "## Summary\nold"
 	gh.Snapshots[prRef.Key()] = s
@@ -410,7 +405,7 @@ func TestCIFixBodyUpdate(t *testing.T) {
 	m.tick(context.Background())
 	h := m.must(t, id)
 	last := gh.Edits[len(gh.Edits)-1]
-	if last.Body == nil || *last.Body != "## Summary\nnew" || h.LastBodyWritten != "## Summary\nnew" || !strings.Contains(eventKinds(h), "body") {
+	if last.Body == nil || *last.Body != "## Summary\nnew" || !strings.Contains(eventKinds(h), "body") {
 		t.Errorf("edits %+v, handoff %+v", gh.Edits, h)
 	}
 }

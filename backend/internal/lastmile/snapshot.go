@@ -53,7 +53,6 @@ type Snapshot struct {
 	Unanswered  int            `json:"unanswered"`             // of those, the ones whose last comment is a reviewer's
 	NewFeedback []FeedbackRef  `json:"new_feedback,omitempty"` // items new since the cursor
 	BotReplies  map[string]int `json:"bot_replies,omitempty"`  // TLM's replies per bot thread, by thread id
-	BodyEdited  bool           `json:"body_edited"`            // a human changed the PR body since TLM wrote it
 
 	NodeID           string `json:"node_id"`
 	AutoMergeAllowed bool   `json:"auto_merge_allowed"` // the repo allows GitHub auto-merge

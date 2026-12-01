@@ -32,7 +32,6 @@ type effects struct {
 	posted    []int64  // comment ids TLM posted
 	fixed     []string // threads answered "Fixed in …"
 	handed    []Item   // items the cursor moves over
-	body      *string  // the PR body TLM wrote
 	requested []string // reviewers TLM re-requested
 	rounds    int      // conflict agent runs, counted in FixRounds
 	failures  []string // fingerprints a fix round was spent on
@@ -61,9 +60,6 @@ func (e effects) apply(h *Handoff) {
 	h.FixedThreads = union(h.FixedThreads, e.fixed...)
 	if len(e.handed) > 0 {
 		h.Cursor = advanceCursor(h.Cursor, e.handed)
-	}
-	if e.body != nil {
-		h.LastBodyWritten = *e.body
 	}
 	h.Requested = union(h.Requested, e.requested...)
 	h.FixedFailures = append(slices.Clone(h.FixedFailures), e.failures...)
@@ -439,9 +435,9 @@ func decode(kind string, raw []byte, v any) string {
 	return ""
 }
 
-// applyBody writes the PR body an agent proposed, unless a human edited it since
-// TLM last did or it lost one of the template's sections; then the proposal goes
-// out as a PR comment instead (design §5). Failures are logged, never fatal: the
+// applyBody writes the PR body an agent proposed, over anyone's edits, unless it
+// lost one of the current body's sections; then the proposal goes out as a PR
+// comment instead (design §5). Failures are logged, never fatal: the
 // work is pushed already.
 func (m *Manager) applyBody(ctx context.Context, h Handoff, body, why string, fx *effects) {
 	ref := github.PRRef{Repo: h.Repo, Number: h.PRNumber}
@@ -450,22 +446,15 @@ func (m *Manager) applyBody(ctx context.Context, h Handoff, body, why string, fx
 		fx.log("body", "body update skipped, reading the PR failed: %v", err)
 		return
 	}
-	var problem string
-	switch {
-	case !sameBody(p.Body, h.LastBodyWritten):
-		problem = "someone edited the description since TLM last wrote it"
-	case !hasHeadings(body, p.Body):
-		problem = "the proposal drops a section of the current description"
-	}
-	if problem == "" {
+	if hasHeadings(body, p.Body) {
 		if err := m.GH.EditPR(ctx, ref, github.PREdit{Body: &body}); err != nil {
 			fx.log("body", "updating the description failed: %v", err)
 			return
 		}
-		fx.body = &body
 		fx.log("body", "description updated: %s", why)
 		return
 	}
+	const problem = "the proposal drops a section of the current description"
 	text := fmt.Sprintf("TLM would change the PR description (%s), but %s, so here is the proposal instead.\n\n<details><summary>Proposed description</summary>\n\n%s\n\n</details>", why, problem, body)
 	id, err := m.GH.Comment(ctx, ref, text)
 	if err != nil {
@@ -476,13 +465,6 @@ func (m *Manager) applyBody(ctx context.Context, h Handoff, body, why string, fx
 		fx.posted = append(fx.posted, id)
 	}
 	fx.log("body", "description not changed (%s); proposal posted as a comment: %s", problem, why)
-}
-
-// sameBody compares bodies the way GitHub round-trips them: line endings and
-// surrounding space don't count.
-func sameBody(a, b string) bool {
-	norm := func(s string) string { return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n")) }
-	return norm(a) == norm(b)
 }
 
 // hasHeadings says every "## " heading of old is still in next.

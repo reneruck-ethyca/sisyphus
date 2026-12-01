@@ -83,7 +83,7 @@ func TestOpenPR(t *testing.T) {
 	if c.Title != "ENG-12: Do it" || c.Body != "## Steps" || c.Draft || c.Head != "feature/x" || c.Base != "main" || !reflect.DeepEqual(c.Labels, []string{"a"}) {
 		t.Errorf("created = %+v", c)
 	}
-	if got.State != StatePROpen || got.PRNumber != 7 || got.PRURL != "https://github.com/ethyca/fidesplus/pull/7" || got.LastBodyWritten != "## Steps" ||
+	if got.State != StatePROpen || got.PRNumber != 7 || got.PRURL != "https://github.com/ethyca/fidesplus/pull/7" ||
 		!reflect.DeepEqual(events, []string{EventPROpened}) {
 		t.Errorf("handoff = %+v events = %v", got, events)
 	}

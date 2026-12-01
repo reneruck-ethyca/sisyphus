@@ -170,7 +170,6 @@ func (m *Manager) openPR(ctx context.Context, h *Handoff) error {
 			Body: body, Labels: h.Labels}); err != nil {
 			return err
 		}
-		h.LastBodyWritten = body
 	} else {
 		in, err := m.GH.Inbox(ctx, ref)
 		if err != nil {
@@ -206,7 +205,6 @@ func (m *Manager) follow(ctx context.Context, h *Handoff) error {
 	s := buildSnapshot(p, h.PROpened, m.now(), m.cfg.LastMile.BotLogins)
 	base := cmp.Or(p.BaseRef, h.Base)
 	s.Behind = m.behind(ctx, *h, base)
-	s.BodyEdited = !sameBody(p.Body, h.LastBodyWritten)
 	h.Snapshot = &s
 	if h.DownrevHead != "" && s.Head != h.DownrevHead && s.Head != h.DownrevFrom { // still DownrevFrom: GitHub hasn't shown the push yet
 		m.unlabelDownrev(ctx, h, "the head moved on")
