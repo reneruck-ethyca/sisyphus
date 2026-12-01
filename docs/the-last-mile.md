@@ -897,3 +897,9 @@ None right now.
   `clients/node_modules` volume at once and broke each other's installs. Setup now holds a per-repo `flock`
   (a `/sisyphus/lock` volume) across its steps, a missing image fails with one line naming the make target,
   and a conflict reason puts what stopped, why and the files on separate lines, which the UI's notice keeps.
+- **2026-12-01:** Native stacks: "fully pushed" no longer means only "HEAD equals `origin/<branch>`". fidesplus#7858
+  went needs-human after #7857 merged, with a clean worktree on the PR's old head: an editor's background
+  `git fetch origin` had already moved `origin/<branch>` to GitHub's restack, so the worktree looked like it held
+  unpushed commits, and every resume or rebase hit the same check again. A worktree on `stack_head` (the PR head TLM
+  last saw from GitHub) now counts as pushed too. A worktree with real local commits still goes needs-human, and the
+  reason now names the commit and says to push or drop it.

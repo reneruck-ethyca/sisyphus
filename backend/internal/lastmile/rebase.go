@@ -346,7 +346,9 @@ func (m *Manager) nativeRestacked(ctx context.Context, h *Handoff, p github.PRSn
 }
 
 // syncWorktree moves h's worktree to head, a push TLM didn't make, when the worktree
-// holds nothing of its own: clean, and at what the branch last had on origin.
+// holds nothing of its own: clean, and at what the branch last had on origin or at
+// the PR head GitHub last showed. The second covers a fetch outside TLM (an editor,
+// the user) that already moved origin/<branch> to the restack.
 func (m *Manager) syncWorktree(ctx context.Context, h Handoff, head string) error {
 	unlock, err := m.lockWorktree(ctx, h.ID, h.Worktree)
 	if err != nil {
@@ -361,8 +363,8 @@ func (m *Manager) syncWorktree(ctx context.Context, h Handoff, head string) erro
 	if err != nil || local == head {
 		return err
 	}
-	if pushed, _ := git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+h.Branch); pushed != local {
-		return fmt.Errorf("it has commits that aren't on origin/%s", h.Branch)
+	if pushed, _ := git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+h.Branch); pushed != local && local != h.StackHead {
+		return fmt.Errorf("it is at %.12s, which the PR never had: push or drop those commits, then resume", local)
 	}
 	if _, err := git("fetch", "--quiet", "origin", fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", h.Branch, h.Branch)); err != nil {
 		return err

@@ -2,6 +2,7 @@ package lastmile
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -328,6 +329,17 @@ func retargets(edits []github.PREdit) int {
 
 func TestNativeChildLetsGitHubRestack(t *testing.T) {
 	t.Parallel()
+	for _, outsideFetch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("outside fetch %v", outsideFetch), func(t *testing.T) {
+			t.Parallel()
+			nativeChildLetsGitHubRestack(t, outsideFetch)
+		})
+	}
+}
+
+// outsideFetch: an editor's or the user's fetch moves origin/<branch> to GitHub's
+// restack before TLM looks, so the worktree is only on what the PR last had.
+func nativeChildLetsGitHubRestack(t *testing.T, outsideFetch bool) {
 	ctx := context.Background()
 	m, gh, clone, child := watchedFixture(t, Request{})
 	native := &github.PRStack{Number: 3, Base: "main", Bottom: watchedRef.Number, Position: 2, Size: 2}
@@ -350,6 +362,9 @@ func TestNativeChildLetsGitHubRestack(t *testing.T) {
 	}
 
 	head := githubRestacks(t, clone)
+	if outsideFetch {
+		gittest.Git(t, h.Worktree, "fetch", "-q", "origin")
+	}
 	c.BaseRef, c.HeadSHA, c.Stack = "main", head, nil // a one-PR stack is gone
 	gh.Snapshots[childRef.Key()] = c
 	m.tick(ctx)
