@@ -537,6 +537,23 @@ one can't run: say so rather than skipping them silently.
 ` + noCloud,
 }
 
+// arcturus is a Go service (arcturusd, gRPC/HTTP, sqlite) with a Vite console under console/. It has no CI
+// yet: its justfile's ci recipe is the whole check.
+var arcturus = RepoReview{
+	Image:   opsImage,
+	Workdir: "/arcturus",
+	Env: map[string]string{"GOMODCACHE": "/sisyphus/cache/go/mod", "GOCACHE": "/sisyphus/cache/go/build",
+		"GOTOOLCHAIN": "local", "npm_config_cache": "/sisyphus/cache/npm"},
+	Setup:   "go mod download && (cd console && npm ci --ignore-scripts)",
+	Cache:   []string{"console/node_modules", "/sisyphus/cache/go", "/sisyphus/cache/npm"},
+	Scratch: []string{".dev/**", "bin/**", "console/dist/**", "**/*.log"},
+	Notes: `Read README.md first. No CI runs on this repo, so the checks are local: ` + "`just ci`" + ` (build, go vet, gofmt, and
+` + "`go test ./...`" + `, which runs the scenario suite under examples/acme/scenarios, the spec), and ` + "`npm test`" + ` in console/
+when the console changes. A change under proto/ needs ` + "`just proto`" + ` and its regenerated gen/ committed. Don't start
+` + "`just hot-reload`" + `: it mints dev keys into .dev/ and binds 8080.
+` + noCloud,
+}
+
 // terraformScratch is what terraform init and validate leave in a module dir.
 var terraformScratch = []string{"**/.terraform/**", "**/.terraform.lock.hcl"}
 
@@ -697,7 +714,7 @@ func defaults() Config {
 			StepTimeout:   Duration{20 * time.Minute},
 			Retries:       3,
 			RetryBackoff:  Duration{2 * time.Minute},
-			Repos: map[string]RepoReview{"ethyca/fidesplus": fidesplus, "ethyca/fides-qa": fidesQA, "ethyca/kairos": kairos,
+			Repos: map[string]RepoReview{"ethyca/fidesplus": fidesplus, "ethyca/fides-qa": fidesQA, "ethyca/kairos": kairos, "ethyca/arcturus": arcturus,
 				"ethyca/fidesinfra": fidesinfra, "ethyca/terraform-modules": terraformModules, "ethyca/internal-helm-charts": internalHelmCharts},
 		},
 		LastMile: LastMile{

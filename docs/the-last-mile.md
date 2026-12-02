@@ -483,7 +483,7 @@ CI, on the PR and in the merge queue, run only the migration checks.
    reply (§5).
 4. **PR body: TLM may update it** when its changes warrant it (§5).
 5. **Repos: fidesplus and fides-qa, then kairos, fidesinfra, terraform-modules and internal-helm-charts**
-   (2026-11-20). The infra repos merge only from the dashboard (`lastmile.manual_merge`, §7.1).
+   (2026-11-20), and arcturus (2026-12-02). The infra repos merge only from the dashboard (`lastmile.manual_merge`, §7.1).
 
 6. **Roster selection: round-robin.**
 7. **Roster scope: global, with optional per-repo overrides.**
@@ -908,3 +908,7 @@ None right now.
   meant: TLM recorded a baseline only for PRs it opened itself, so on every adopted PR each proposal went out as a
   comment and the description never changed. The guard that keeps every `## ` section of the current body stays.
   `last_body_written` and the snapshot's `body_edited` are gone.
+- **2026-12-02:** More repos: arcturus (a Go service with a Vite console) is in the default `review.repos`. It
+  shares `sisyphus-reviewer:ops`, which gained Go 1.27.4 and gcc (arcturus' tests build the cgo sqlite driver).
+  arcturus has no CI yet, so its notes make `just ci` and the console's `npm test` the checks, and a handoff goes
+  green once the no-checks grace passes. It may auto-merge, as kairos does.

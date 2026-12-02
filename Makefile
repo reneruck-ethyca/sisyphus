@@ -118,9 +118,9 @@ reviewer-image: reviewer-plugins ## build the fidesplus reviewer image
 		-t sisyphus-base:fidesplus $(FIDESPLUS)
 	docker build -t sisyphus-reviewer:fidesplus reviewer
 
-# Review container for the repos without a devcontainer (kairos and the infra repos):
+# Review container for the repos without a devcontainer (kairos, arcturus and the infra repos):
 # reviewer/ops.Dockerfile, plus reviewer/Dockerfile on top.
-reviewer-image-ops: reviewer-plugins ## build the ops reviewer image (kairos, infra repos)
+reviewer-image-ops: reviewer-plugins ## build the ops reviewer image (kairos, arcturus, infra repos)
 	docker build --build-arg CLAUDE_CODE_VERSION=$(CLAUDE_CODE_VERSION) \
 		-t sisyphus-base:ops -f reviewer/ops.Dockerfile reviewer
 	docker build --build-arg BASE=sisyphus-base:ops --build-arg RUN_USER=node -t sisyphus-reviewer:ops reviewer

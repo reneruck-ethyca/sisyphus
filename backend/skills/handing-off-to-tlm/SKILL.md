@@ -1,6 +1,6 @@
 ---
 name: handing-off-to-tlm
-description: Use when a finished branch in ethyca/fidesplus, fides-qa, kairos, fidesinfra, terraform-modules or internal-helm-charts should become a PR ("ship it", a PR stack to land), or when a TLM handoff comes back with needs-human, merged or closed.
+description: Use when a finished branch in ethyca/fidesplus, fides-qa, kairos, arcturus, fidesinfra, terraform-modules or internal-helm-charts should become a PR ("ship it", a PR stack to land), or when a TLM handoff comes back with needs-human, merged or closed.
 ---
 
 # Handing off to TLM
