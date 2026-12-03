@@ -124,7 +124,8 @@ func mergeTree(ctx context.Context, dir, base, upstream string) ([]string, error
 }
 
 // drift handles a PR whose base moved (design §4): only when GitHub says it is behind or
-// in conflict, so a busy base doesn't restart CI on every push. A rebase that merge-tree
+// in conflict, or the PR adds migrations (its down_revision may be stale), so a busy
+// base doesn't restart CI on every push. A rebase that merge-tree
 // predicts clean runs in the background; a conflicting one needs the conflict agent
 // (fix-ci), else a human. It returns true when it took over this tick.
 func (m *Manager) drift(ctx context.Context, h *Handoff, s Snapshot, base string) (bool, error) {
@@ -132,7 +133,8 @@ func (m *Manager) drift(ctx context.Context, h *Handoff, s Snapshot, base string
 	if s.Behind == 0 {
 		h.RebaseAsked = "" // nothing to rebase onto
 	}
-	if stale := asked != "" || s.MergeState == "BEHIND" || s.MergeState == "DIRTY" || s.Mergeable == "CONFLICTING"; s.Behind == 0 || !stale {
+	if stale := asked != "" || s.MergeState == "BEHIND" || s.MergeState == "DIRTY" || s.Mergeable == "CONFLICTING" ||
+		behindWithMigrations(s, m.cfg.LastMile); s.Behind == 0 || !stale {
 		return false, nil
 	}
 	if head, err := m.lockedGit(ctx, *h, "rev-parse", "HEAD"); err != nil || head != s.Head {

@@ -89,9 +89,7 @@ func evaluate(h Handoff, s Snapshot, cfg config.LastMile, now time.Time) Verdict
 	switch {
 	case s.MergeState == "DIRTY":
 		b = append(b, "conflicts with base")
-	case (s.Behind > 0 || s.MergeState == "BEHIND") && slices.ContainsFunc(s.Files, func(f string) bool {
-		return slices.ContainsFunc(cfg.MigrationPaths, func(g string) bool { return config.GlobMatch(g, f) })
-	}):
+	case behindWithMigrations(s, cfg):
 		b = append(b, "base not up to date (PR has migrations)")
 	}
 	if len(sig.RiskyPaths) > 0 {
@@ -101,6 +99,14 @@ func evaluate(h Handoff, s Snapshot, cfg config.LastMile, now time.Time) Verdict
 		b = append(b, "merge freeze")
 	}
 	return Verdict{At: now, Head: s.Head, WouldMerge: len(b) == 0, Blockers: b, Signals: sig}
+}
+
+// behindWithMigrations says the PR adds to the migrations and its base moved since: merged
+// as it is, its first migration may hang off a stale head and leave the base with two.
+func behindWithMigrations(s Snapshot, cfg config.LastMile) bool {
+	return (s.Behind > 0 || s.MergeState == "BEHIND") && slices.ContainsFunc(s.Files, func(f string) bool {
+		return slices.ContainsFunc(cfg.MigrationPaths, func(g string) bool { return config.GlobMatch(g, f) })
+	})
 }
 
 // frozen says now is inside a merge freeze window.

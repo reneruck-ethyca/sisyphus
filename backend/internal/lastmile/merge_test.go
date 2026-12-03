@@ -45,6 +45,20 @@ func TestMergeApprovedSquashes(t *testing.T) {
 	}
 }
 
+// A PR with migrations isn't merged behind its base: its down_revision may hang off a stale head.
+func TestMergeApprovedWaitsWhenBehindWithMigrations(t *testing.T) {
+	t.Parallel()
+	m, gh, _, id := opened(t, Request{Autonomy: "merge=approved"})
+	advanceMain(t, m.must(t, id).Worktree, "main-only.txt", "m")
+	p := mergeable()
+	p.Files = []string{"src/app/alembic/versions/p1.py"}
+	gh.Snapshots[prRef.Key()] = p
+	m.tick(context.Background())
+	if h := m.must(t, id); len(gh.Merged) != 0 || h.Snapshot.Behind == 0 {
+		t.Fatalf("merged %v, behind %d", gh.Merged, h.Snapshot.Behind)
+	}
+}
+
 func TestMergeAutoWaitsForEvaluator(t *testing.T) {
 	t.Parallel()
 	m, gh, _, id := opened(t, Request{Autonomy: "merge=auto"})

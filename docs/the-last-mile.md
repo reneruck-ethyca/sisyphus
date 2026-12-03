@@ -344,7 +344,8 @@ members, fetched from GitHub once and cached in the state dir (`org-members.json
 2. **`merge=shadow`.** Every tick logs `would-merge: yes/no + signals`, and when I merge by hand TLM
    records what I did. The comparison is the dataset.
 3. **`merge=auto`**: merge once the evaluator below is satisfied.
-4. **`merge=approved`**: merge as soon as the PR is approved; the evaluator is not consulted.
+4. **`merge=approved`**: merge as soon as the PR is approved; the evaluator is not consulted, except
+   that a PR with migrations waits while its base has moved (§7.4).
 
 The evaluator's rule set:
    - GitHub's review decision is approved and a human (not a bot) approved; an approval of an older
@@ -441,8 +442,13 @@ CI, on the PR and in the merge queue, run only the migration checks.
 - **Bump without an agent.** When TLM rebases a PR onto a moved base (§4) and, per alembic
   versions directory, the PR's own chain hangs off a revision that is no longer the base's single
   head, TLM rewrites the `down_revision` of the PR's first migration to the base head and commits
-  it as its own commit, in the same run as the rebase, before the push. Several heads on the base,
-  or a PR migration TLM can't parse, goes to needs-human.
+  it as its own commit, in the same run as the rebase, before the push. A base with several heads
+  gets them all as a tuple, which makes the PR's first migration their merge point (what `alembic
+  merge` writes); once the base is down to one head, the next bump points it back at that one. A
+  PR migration TLM can't parse goes to needs-human.
+- **Rebase migration PRs whenever the base moves.** A PR with migrations is rebased (and bumped)
+  as soon as it is behind, even when GitHub calls it CLEAN, and no merge mode merges it while it
+  is behind. The merge button still does: that is a person's call.
 - **Label only when provably downrev-only.** TLM adds `downrev-only` when the rebase was clean (no
   conflict agent), the head before it was fully green, and the only commit TLM added is the bump.
   It records the head it labelled.
@@ -912,3 +918,9 @@ None right now.
   shares `sisyphus-reviewer:ops`, which gained Go 1.27.4 and gcc (arcturus' tests build the cgo sqlite driver).
   arcturus has no CI yet, so its notes make `just ci` and the console's `npm test` the checks, and a handoff goes
   green once the no-checks grace passes. It may auto-merge, as kairos does.
+- **2026-12-03:** §7, §7.4: fidesplus pbac2 ended up with two migration heads after TLM squash-merged #7940
+  under `merge=approved` while it was 6 commits behind: the "behind with migrations" blocker only ran in the
+  `auto` evaluator, and drift never rebased it because GitHub called it CLEAN. Now every merge mode holds a
+  migration PR that is behind, and drift rebases it whatever GitHub says, so the bump runs first. The bump
+  no longer escalates a base with several heads: it points the PR's first migration at all of them (a merge
+  point) and back at the single head once the base has one again.

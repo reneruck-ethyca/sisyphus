@@ -237,6 +237,23 @@ func TestDriftCleanRebase(t *testing.T) {
 	}
 }
 
+// A PR with migrations is rebased as soon as its base moves, CLEAN or not, so the bump runs before a merge.
+func TestDriftRebasesMigrationPRWhenClean(t *testing.T) {
+	t.Parallel()
+	m, gh, _, id := opened(t, Request{})
+	m.Tasks = &fakeTasks{}
+	h := m.must(t, id)
+	pre := gittest.Git(t, h.Worktree, "rev-parse", "HEAD")
+	advanceMain(t, h.Worktree, "main-only.txt", "m")
+	gh.Snapshots[prRef.Key()] = github.PRSnapshot{State: "OPEN", HeadSHA: pre, BaseRef: "main", Author: "me", MergeState: "CLEAN",
+		Files: []string{"src/app/alembic/versions/p1.py"}}
+	m.tick(context.Background())
+	m.Wait()
+	if got := m.must(t, id); got.State != StateCIRunning || !strings.Contains(got.Reason, "rebasing onto main") {
+		t.Fatalf("not rebasing: %s %q", got.State, got.Reason)
+	}
+}
+
 func TestMergeTreePrediction(t *testing.T) {
 	t.Parallel()
 	m, _, _, id := opened(t, Request{})

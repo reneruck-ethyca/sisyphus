@@ -208,8 +208,10 @@ func (m *Manager) mergeStep(ctx context.Context, h *Handoff, s Snapshot, state, 
 	if native || state != StateApproved || s.CI != CIGreen || !(h.MergeRequested || humanApproved(s)) {
 		return state, reason, nil
 	}
+	// ponytail: GitHub auto-merge (native) can still merge a migration PR the base moved under
+	// after drift's rebase; branch protection's "require up to date" closes that.
 	if !h.MergeRequested && (frozen(m.cfg.LastMile, m.now()) || mode == MergeOff || mode == MergeShadow ||
-		(mode == MergeAuto && !evaluate(*h, s, m.cfg.LastMile, m.now()).WouldMerge)) {
+		behindWithMigrations(s, m.cfg.LastMile) || (mode == MergeAuto && !evaluate(*h, s, m.cfg.LastMile, m.now()).WouldMerge)) {
 		return state, reason, nil
 	}
 	if s.MergeQueue && m.enqueuing(*h) { // GitHub may not show the PR in the queue for a tick or two after it was added

@@ -25,8 +25,9 @@ import (
 
 // bumpDownrev points the PR's first alembic migration at the base's head (design §7.4),
 // per versions directory the PR adds migrations to: the worktree is rebased onto
-// origin/<onto>, and each rewrite is committed on its own. It returns the files it
-// rewrote. Several heads on the base, or a migration it can't read, is an error.
+// origin/<onto>, and each rewrite is committed on its own. A base with several heads
+// gets them all, which makes the PR's first migration their merge point, as `alembic
+// merge` would. It returns the files it rewrote. A migration it can't read is an error.
 func bumpDownrev(ctx context.Context, dir, onto string, migrationGlobs []string) ([]string, error) {
 	out, err := proc.Run(ctx, dir, "git", "diff", "--name-only", "--diff-filter=A", "-z", "origin/"+onto+"...HEAD")
 	if err != nil {
@@ -40,17 +41,17 @@ func bumpDownrev(ctx context.Context, dir, onto string, migrationGlobs []string)
 	}
 	var changed []string
 	for _, d := range slices.Sorted(maps.Keys(added)) {
-		f, head, src, err := staleMigration(ctx, dir, "origin/"+onto, d, added[d])
+		f, heads, src, err := staleMigration(ctx, dir, "origin/"+onto, d, added[d])
 		if err != nil {
 			return changed, fmt.Errorf("%s: %w", d, err)
 		}
 		if f == "" {
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(dir, f), repoint(src, head), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, f), repoint(src, heads), 0o644); err != nil {
 			return changed, err
 		}
-		msg := fmt.Sprintf("chore(migrations): point %s at %s", path.Base(f), head)
+		msg := fmt.Sprintf("chore(migrations): point %s at %s", path.Base(f), strings.Join(heads, ", "))
 		if _, err := proc.Run(ctx, dir, "git", append(hostGit(ctx, dir), "--literal-pathspecs", "commit", "-q", "-m", msg, "--", f)...); err != nil {
 			return changed, err
 		}
@@ -59,20 +60,25 @@ func bumpDownrev(ctx context.Context, dir, onto string, migrationGlobs []string)
 	return changed, nil
 }
 
-// repoint sets src's down_revision, and its docstring's Revises: line, to head. A
-// string value keeps its quotes and anything after it on the line.
-func repoint(src []byte, head string) []byte {
+// repoint sets src's down_revision, and its docstring's Revises: line, to heads: a
+// string for one, a tuple for several. The value keeps its quotes and anything after
+// it on the line.
+func repoint(src []byte, heads []string) []byte {
 	start, end, _ := assignment(src, downRevisionRe)
 	if m := pyString.FindIndex(src[start:end]); m != nil {
 		end = start + m[1]
 	}
 	q := `"`
-	if src[start] == '\'' {
+	if i := bytes.IndexAny(src[start:end], `"'`); i >= 0 && src[start+i] == '\'' {
 		q = "'"
 	}
-	out := slices.Concat(src[:start], []byte(q+head+q), src[end:])
+	val := q + strings.Join(heads, q+", "+q) + q
+	if len(heads) > 1 {
+		val = "(" + val + ")"
+	}
+	out := slices.Concat(src[:start], []byte(val), src[end:])
 	if loc := revisesRe.FindSubmatchIndex(out); loc != nil {
-		out = slices.Concat(out[:loc[2]], []byte(head), out[loc[3]:])
+		out = slices.Concat(out[:loc[2]], []byte(strings.Join(heads, ", ")), out[loc[3]:])
 	}
 	return out
 }
@@ -88,10 +94,10 @@ type migration struct {
 var errNotMigration = errors.New("no revision")
 
 // staleMigration returns the PR's first migration in versions directory d, of added
-// (as at HEAD), with the head of base's migrations there it should hang off, and its
-// content; "" when it already hangs off it. The base's head comes from base alone,
+// (as at HEAD), with the heads of base's migrations there it should hang off, and its
+// content; "" when it already hangs off them. The base's heads come from base alone,
 // never from files the PR changed.
-func staleMigration(ctx context.Context, dir, base, d string, added []string) (file, head string, src []byte, err error) {
+func staleMigration(ctx context.Context, dir, base, d string, added []string) (file string, heads []string, src []byte, err error) {
 	read := func(rev string, keep func(string) bool) ([]migration, error) {
 		files, err := treeFiles(ctx, dir, rev, d)
 		if err != nil {
@@ -115,13 +121,13 @@ func staleMigration(ctx context.Context, dir, base, d string, added []string) (f
 	}
 	ours, err := read("HEAD", func(f string) bool { return slices.Contains(added, f) })
 	if err != nil || len(ours) == 0 {
-		return "", "", nil, err
+		return "", nil, nil, err
 	}
 	theirs, err := read(base, func(string) bool { return true })
 	if err != nil || len(theirs) == 0 {
-		return "", "", nil, err
+		return "", nil, nil, err
 	}
-	var named, heads, mine []string
+	var named, mine []string
 	for _, m := range theirs {
 		named = append(named, m.downs...)
 	}
@@ -130,8 +136,9 @@ func staleMigration(ctx context.Context, dir, base, d string, added []string) (f
 			heads = append(heads, m.rev)
 		}
 	}
-	if len(heads) != 1 {
-		return "", "", nil, fmt.Errorf("the base has %d migration heads (%s), not one", len(heads), strings.Join(heads, ", "))
+	slices.Sort(heads)
+	if len(heads) == 0 {
+		return "", nil, nil, errors.New("the base's migrations have no head")
 	}
 	for _, m := range ours {
 		mine = append(mine, m.rev)
@@ -139,13 +146,13 @@ func staleMigration(ctx context.Context, dir, base, d string, added []string) (f
 	first := slices.DeleteFunc(slices.Clone(ours), func(m migration) bool {
 		return slices.ContainsFunc(m.downs, func(r string) bool { return slices.Contains(mine, r) })
 	})
-	if len(first) != 1 || len(first[0].downs) != 1 {
-		return "", "", nil, fmt.Errorf("the PR's migrations (%s) don't hang off one revision", strings.Join(mine, ", "))
+	if len(first) != 1 || len(first[0].downs) == 0 {
+		return "", nil, nil, fmt.Errorf("the PR's migrations (%s) don't start at one migration", strings.Join(mine, ", "))
 	}
-	if first[0].downs[0] == heads[0] {
-		return "", "", nil, nil
+	if downs := slices.Sorted(slices.Values(first[0].downs)); slices.Equal(downs, heads) {
+		return "", nil, nil, nil
 	}
-	return first[0].file, heads[0], first[0].src, nil
+	return first[0].file, heads, first[0].src, nil
 }
 
 // treeFiles reads the regular .py files directly in d at rev, by path, from git's

@@ -128,11 +128,28 @@ func TestBumpDownrevNoopWhenCurrent(t *testing.T) {
 	}
 }
 
+// A base with two heads makes the PR's first migration their merge point; once the
+// base is down to one head again, the next bump points it back at that one.
 func TestBumpDownrevMultipleBaseHeads(t *testing.T) {
 	t.Parallel()
-	dir := rebased(t, [][2]string{{"b1", "down_revision = None"}, {"b2a", dr("b1")}, {"b2b", dr("b1")}}, [][2]string{{"p1", dr("b1")}})
-	if _, err := bumpDownrev(context.Background(), dir, "main", migrationGlobs); err == nil || !strings.Contains(err.Error(), "heads") {
-		t.Fatalf("err = %v", err)
+	ctx := context.Background()
+	base := [][2]string{{"b1", "down_revision = None"}, {"b2b", dr("b1")}, {"b2a", dr("b1")}}
+	dir := rebased(t, base, [][2]string{{"p1", "down_revision = 'b1'"}})
+	if changed, err := bumpDownrev(ctx, dir, "main", migrationGlobs); err != nil || len(changed) != 1 {
+		t.Fatalf("changed %v, err %v", changed, err)
+	}
+	if got := read(t, dir, "p1"); !strings.Contains(got, "\ndown_revision = ('b2a', 'b2b')\n") || !strings.Contains(got, "\nRevises: b2a, b2b\n") {
+		t.Errorf("p1:\n%s", got)
+	}
+	if changed, err := bumpDownrev(ctx, dir, "main", migrationGlobs); err != nil || len(changed) != 0 {
+		t.Fatalf("second bump: changed %v, err %v", changed, err)
+	}
+	dir = rebased(t, append(base, [2]string{"b3", `down_revision = ("b2a", "b2b")`}), [][2]string{{"p1", "down_revision = ('b2a', 'b2b')"}})
+	if changed, err := bumpDownrev(ctx, dir, "main", migrationGlobs); err != nil || len(changed) != 1 {
+		t.Fatalf("after the base merged its heads: changed %v, err %v", changed, err)
+	}
+	if got := read(t, dir, "p1"); !strings.Contains(got, "\ndown_revision = 'b3'\n") || !strings.Contains(got, "\nRevises: b3\n") {
+		t.Errorf("p1:\n%s", got)
 	}
 }
 
