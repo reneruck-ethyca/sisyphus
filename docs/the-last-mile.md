@@ -470,6 +470,33 @@ CI, on the PR and in the merge queue, run only the migration checks.
   label off before pushing, and goes to needs-human if it can't. A person's push while the label is
   on can't be pre-empted; fidesplus's `check_downrev_only.py` and the merge queue are the backstop.
 
+### 7.5 Jira tickets follow the PR
+
+Each tick brings a handoff's tickets to the status its PR implies, with no agent involved:
+
+| Handoff | Ticket |
+|---|---|
+| handed off, no PR yet | In Progress |
+| PR open (any open state, needs-human included) | In Review |
+| merged, and no open handoff shares the ticket | Done |
+| merged while another open handoff shares the ticket | nothing; the last one to merge moves it |
+| closed unmerged | a comment ("<PR> was closed without merging"), no move |
+| cancelled | nothing |
+
+- **Tickets:** the handoff's `--jira` key, else the keys in its title and branch whose project is in
+  `lastmile.jira_projects` (`ENG`).
+- **Forward only:** To Do → In Progress → In Review → Done. A ticket already further along, or in the done
+  category (Done, WONT DO), is left alone. needs-human doesn't touch the ticket: Blocked is for waits on
+  someone else.
+- **The transition** is whichever one the ticket offers into the target status. A ticket that doesn't exist,
+  or offers no such transition, is skipped and logged; other failures are retried next tick and never block
+  the handoff.
+- **Bookkeeping:** `jira_synced` on the handoff is what its tickets last got; an ended handoff is ticked only
+  until it's settled. Handoffs that ended before the sync was on are marked and left alone.
+- **Config:** `lastmile.jira_url` (default the Ethyca site; `""` turns it off) and `JIRA_USERNAME` /
+  `JIRA_API_TOKEN` from the environment or `review.env_file`. Without them the sync is off. Live from the
+  start, no shadow mode: every move is forward and easy to undo by hand.
+
 ## 8. Milestones
 
 | M | Scope | Agent? | Done when |
@@ -924,3 +951,8 @@ None right now.
   migration PR that is behind, and drift rebases it whatever GitHub says, so the bump runs first. The bump
   no longer escalates a base with several heads: it points the PR's first migration at all of them (a merge
   point) and back at the single head once the base has one again.
+- **2026-12-07:** Added §7.5: handoffs keep their Jira tickets in sync with the PR (In Progress, In Review,
+  Done when the ticket's last open handoff merges, a comment when closed unmerged). Decided: lives in sisyphus
+  rather than Jira Automation (it knows stacks and multi-PR tickets); handoffs only, not every PR of mine;
+  keys from `--jira`, else title and branch limited to `jira_projects`; needs-human leaves the ticket alone;
+  live without a shadow mode.

@@ -18,6 +18,7 @@ import (
 type Manager struct {
 	GH    GitHub
 	Tasks TaskRunner // runs the agents; nil when reviews are disabled
+	Jira  Jira       // moves the handoffs' tickets; nil = off
 
 	cfg      config.Config
 	locks    *tracker.Locks // shared with the tracker and reviews; "lastmile:<id>" guards a handoff's worktree
@@ -64,6 +65,11 @@ func New(cfg config.Config, gh GitHub, locks *tracker.Locks, stateDir string) (*
 		return nil, err
 	}
 	m.handoffs, m.cursors = f.Handoffs, f.Cursors
+	for i, h := range m.handoffs {
+		if Terminal(h.State) && h.JiraSynced == "" {
+			m.handoffs[i].JiraSynced = jiraBefore // ended before the sync existed, or while it was off
+		}
+	}
 	var err error
 	if m.token, err = LoadToken(stateDir); err != nil {
 		return nil, err

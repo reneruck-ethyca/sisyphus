@@ -80,6 +80,8 @@ type LastMile struct {
 	MergeFreeze     []FreezeWindow       `json:"merge_freeze"`      // windows in which TLM would not merge
 	ManualMerge     []string             `json:"manual_merge"`      // "owner/name": merges only from the dashboard (button or merge mode), never from a handoff or tlm
 	LongLivedBases  []string             `json:"long_lived_bases"`  // globs: a base branch that is never a stack parent, though it may have its own open PR
+	JiraURL         string               `json:"jira_url"`          // the Jira site whose tickets follow their handoffs' PRs ("" = off)
+	JiraProjects    []string             `json:"jira_projects"`     // project keys a ticket key read from a title or branch must have
 }
 
 // LongLived says base is a long-lived branch: never the PR below a stack child.
@@ -723,6 +725,8 @@ func defaults() Config {
 			Reviewers:       Reviewers{Count: 1},
 			MaxFixRounds:    5,
 			NeedsHumanLabel: "tlm:needs-human",
+			JiraURL:         "https://ethyca.atlassian.net",
+			JiraProjects:    []string{"ENG"},
 			FlakeReruns:     2,
 			MaxDiffLines:    400,
 			MigrationPaths:  []string{"**/migrations/**", "**/alembic/versions/**"},

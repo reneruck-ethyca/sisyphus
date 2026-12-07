@@ -123,6 +123,7 @@ type Handoff struct {
 	Error          string         `json:"error,omitempty"`      // the last tick's failure; "" after a good one
 	Warning        string         `json:"warning,omitempty"`    // something to look at that isn't a failure (no reviewers)
 	PRNumber       int            `json:"pr_number,omitempty"`
+	JiraSynced     string         `json:"jira_synced,omitempty"` // what its tickets last got (jira.go)
 	PRURL          string         `json:"pr_url,omitempty"`
 	FixRounds      map[string]int `json:"fix_rounds,omitempty"`      // agent rounds used so far, by trigger (Trigger*)
 	AgentCommits   int            `json:"agent_commits,omitempty"`   // "commit" events ever logged: Events keeps only the last maxEvents

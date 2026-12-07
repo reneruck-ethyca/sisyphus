@@ -6,31 +6,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/reneruck/sisyphus/internal/config"
 	"github.com/reneruck/sisyphus/internal/github"
+	"github.com/reneruck/sisyphus/internal/jira"
 	"github.com/reneruck/sisyphus/internal/proc"
 	"github.com/reneruck/sisyphus/internal/tracker"
 )
 
-// ponytail: any KEY-123 shape counts, so a branch like release-2 searches for RELEASE-2 too; it
-// just finds nothing. Restrict to configured Jira projects if that ever picks a wrong PR.
-var ticketKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]+-\d+\b`)
-
 // ticketKeys are the Jira keys in a PR's title and branch, without repeats. The
 // body is left out: it names epics ("Part of ENG-1"), which match unrelated PRs.
-func ticketKeys(title, branch string) []string {
-	var keys []string
-	for _, k := range ticketKey.FindAllString(title+" "+strings.ToUpper(branch), -1) {
-		if !slices.Contains(keys, k) {
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
+func ticketKeys(title, branch string) []string { return jira.Keys(title, strings.ToUpper(branch)) }
 
 func relatedDir(run Run) string { return filepath.Join(run.Dir, "related") }
 

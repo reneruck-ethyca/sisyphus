@@ -48,8 +48,9 @@ func (m *Manager) tick(ctx context.Context) { m.dispatch(ctx).Wait() }
 // (Error) and never stops the others.
 func (m *Manager) dispatch(ctx context.Context) *sync.WaitGroup {
 	var wg sync.WaitGroup
-	for _, h := range m.List() {
-		if Terminal(h.State) {
+	all := m.List()
+	for _, h := range all {
+		if Terminal(h.State) && m.jiraSettled(h, all) {
 			continue
 		}
 		if _, busy := m.ticking.LoadOrStore(h.ID, true); busy {
@@ -65,7 +66,12 @@ func (m *Manager) dispatch(ctx context.Context) *sync.WaitGroup {
 				return
 			}
 			defer func() { <-m.slots }()
-			if cur, ok := m.Get(h.ID); ok && !Terminal(cur.State) { // it may have changed while waiting for a slot
+			cur, ok := m.Get(h.ID) // it may have changed while waiting for a slot
+			switch {
+			case !ok:
+			case Terminal(cur.State):
+				m.tickJira(ctx, cur)
+			default:
 				m.tickOne(ctx, cur)
 			}
 		}()
@@ -84,6 +90,7 @@ func (m *Manager) tickOne(ctx context.Context, h Handoff) {
 		slog.Warn("lastmile tick failed", "id", h.ID, "err", err)
 		next.Error = err.Error()
 	}
+	m.syncJira(ctx, &next, m.List())
 	m.judge(&next)
 	changed := !reflect.DeepEqual(h, next)
 	if changed && !m.commit(ctx, h, next) {

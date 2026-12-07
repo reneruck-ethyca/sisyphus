@@ -23,6 +23,7 @@ import (
 	"github.com/reneruck/sisyphus/internal/container"
 	"github.com/reneruck/sisyphus/internal/eval"
 	"github.com/reneruck/sisyphus/internal/github"
+	"github.com/reneruck/sisyphus/internal/jira"
 	"github.com/reneruck/sisyphus/internal/lastmile"
 	"github.com/reneruck/sisyphus/internal/review"
 	"github.com/reneruck/sisyphus/internal/tracker"
@@ -156,6 +157,11 @@ func main() {
 			lm.Tasks = rev
 		}
 		lm.Assess = lastmile.ClaudeAssess
+		if jc := jira.FromEnv(cfg.LastMile.JiraURL, cfg.Review.EnvFile); jc != nil { // a nil *Client in the interface would not be nil
+			lm.Jira = jc
+		} else {
+			slog.Info("lastmile jira sync off: no jira_url or JIRA_USERNAME/JIRA_API_TOKEN")
+		}
 		svc.UseLastMile(lm)
 	}
 	slog.Info("sisyphus starting", "user", cfg.User, "org", cfg.Org, "interval", cfg.Interval.Duration, "state", cfg.StateFile)
