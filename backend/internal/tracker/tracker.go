@@ -130,7 +130,11 @@ func (t *Tracker) discover(ctx context.Context, ref github.PRRef, byHand bool) b
 	if closedReason(pr) != "" || !byHand && !requested(pr, t.cfg.User, t.teams) {
 		return false
 	}
-	if why := dropReason(pr, t.cfg.User, true, t.cfg.IncludeDrafts); !byHand && why != "" {
+	why := approvedReason(pr, t.cfg.User)
+	if why == "" {
+		why = dropReason(pr, t.cfg.User, true, t.cfg.IncludeDrafts)
+	}
+	if !byHand && why != "" {
 		t.skipOnce(key, why)
 		return false
 	}

@@ -33,16 +33,34 @@ func TestDropReason(t *testing.T) {
 		{"reviewed by me, someone else approved", open(rv("me", "COMMENTED", 1), rv("alice", "APPROVED", 2)), false, false, ""},
 		{"reviewed by me, merged", github.PR{State: "closed", Merged: true, Reviews: []github.Review{rv("me", "APPROVED", 1)}}, false, false, "merged"},
 		{"my pending review doesn't count", open(rv("me", "PENDING", 1)), false, false, "review not requested from you"},
-		{"other approved", open(rv("alice", "APPROVED", 1)), true, false, "approved by alice"},
-		{"other approved, I requested changes", open(rv("me", "CHANGES_REQUESTED", 1), rv("alice", "APPROVED", 2)), true, false, ""},
-		{"other approval dismissed", open(rv("alice", "APPROVED", 1), rv("alice", "DISMISSED", 2)), true, false, ""},
-		{"bot approval ignored", open(bot), true, false, ""},
+		{"other approved: a tracked PR is reviewed to the end", open(rv("alice", "APPROVED", 1)), true, false, ""},
 		{"draft excluded", github.PR{State: "open", Draft: true}, true, false, "draft"},
 		{"draft included", github.PR{State: "open", Draft: true}, true, true, ""},
 		{"not requested", open(), false, false, "review not requested from you"},
 	}
 	for _, c := range cases {
 		if got := dropReason(c.pr, "me", c.cand, c.drafts); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestApprovedReason(t *testing.T) {
+	open := func(rs ...github.Review) github.PR { return github.PR{State: "open", Reviews: rs} }
+	bot := rv("ci", "APPROVED", 1)
+	bot.Bot = true
+	cases := []struct {
+		name string
+		pr   github.PR
+		want string
+	}{
+		{"other approved", open(rv("alice", "APPROVED", 1)), "approved by alice"},
+		{"other approved, I requested changes", open(rv("me", "CHANGES_REQUESTED", 1), rv("alice", "APPROVED", 2)), ""},
+		{"other approval dismissed", open(rv("alice", "APPROVED", 1), rv("alice", "DISMISSED", 2)), ""},
+		{"bot approval ignored", open(bot), ""},
+	}
+	for _, c := range cases {
+		if got := approvedReason(c.pr, "me"); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
 	}

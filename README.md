@@ -112,10 +112,11 @@ Runs record the peak memory their containers held. `sisyphus -sizes` prints thos
 
 ## Which PRs
 
-A PR is picked up only when it requests a review from you or one of your teams. Until you've
-reviewed it, it's dropped (and its worktree removed, if sisyphus created it) when it's merged or
-closed, someone else approved it, it became a draft (unless `include_drafts`), or it no longer requests
-a review from you or your teams. Once you've reviewed it (by hand, or the agent as you), only merging
+A PR is picked up only when it requests a review from you or one of your teams and nobody else has
+approved it yet. Once picked up, someone else's approval doesn't drop it: the review is finished.
+Until you've reviewed it, it's dropped (and its worktree removed, if sisyphus created it) when it's
+merged or closed, it became a draft (unless `include_drafts`), or it no longer requests a review from
+you or your teams. Once you've reviewed it (by hand, or the agent as you), only merging
 or closing drops it: new commits and replies keep getting follow-up reviews. Once your latest verdict
 is an approval, only new commits trigger one; replies are ignored.
 Fork PRs are skipped.

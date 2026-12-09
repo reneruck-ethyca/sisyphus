@@ -35,18 +35,26 @@ func dropReason(pr github.PR, me string, isRequested, includeDrafts bool) string
 	if reviewedByMe(pr, me) {
 		return ""
 	}
-	// Not reviewed by me yet: someone else's approval means it doesn't need me.
-	states := latestStates(pr.Reviews)
-	for _, u := range slices.Sorted(maps.Keys(states)) {
-		if states[u] == "APPROVED" {
-			return "approved by " + u
-		}
-	}
 	if pr.Draft && !includeDrafts {
 		return "draft"
 	}
 	if !isRequested {
 		return "review not requested from you"
+	}
+	return ""
+}
+
+// approvedReason says who approved a PR I haven't reviewed: such a PR isn't
+// picked up, but one already tracked is still reviewed to the end.
+func approvedReason(pr github.PR, me string) string {
+	if reviewedByMe(pr, me) {
+		return ""
+	}
+	states := latestStates(pr.Reviews)
+	for _, u := range slices.Sorted(maps.Keys(states)) {
+		if states[u] == "APPROVED" {
+			return "approved by " + u
+		}
 	}
 	return ""
 }

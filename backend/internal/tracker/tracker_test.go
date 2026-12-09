@@ -486,8 +486,20 @@ func TestUntrackStopsReviewInsteadOfWaiting(t *testing.T) {
 	}
 }
 
-// A PR tracked by hand stays while it no longer asks for my review or someone
-// else approved it; one tracked because it asked is dropped then.
+// Once tracked, someone else's approval doesn't drop a PR: the review is finished.
+func TestTrackedPRSurvivesOtherApproval(t *testing.T) {
+	pr := openPR("a")
+	pr.Reviews = []github.Review{{User: "other", State: "APPROVED", SubmittedAt: at(1)}}
+	gh := &github.Fake{PRs: map[string]github.PR{refA.Key(): pr}}
+	tr := newTestTracker(t, gh, &Tracked{PRRef: refA, HeadSHA: "a", SyncedSHA: "a", Worktree: t.TempDir()})
+	tr.Tick(context.Background())
+	if tr.state.PRs[refA.Key()] == nil {
+		t.Fatal("tracked PR dropped on someone else's approval")
+	}
+}
+
+// A PR tracked by hand stays while it no longer asks for my review; one tracked
+// because it asked is dropped then.
 func TestByHandKeepsUnrequestedPR(t *testing.T) {
 	pr := openPR("a")
 	pr.RequestedReviewers = nil
