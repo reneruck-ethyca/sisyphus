@@ -127,7 +127,11 @@ func (t *Tracker) discover(ctx context.Context, ref github.PRRef, byHand bool) b
 		return false
 	}
 	// Picked up only on a request; reviewedByMe keeps PRs already tracked, not new ones.
-	if closedReason(pr) != "" || !byHand && (!requested(pr, t.cfg.User, t.teams) || dropReason(pr, t.cfg.User, true, t.cfg.IncludeDrafts) != "") {
+	if closedReason(pr) != "" || !byHand && !requested(pr, t.cfg.User, t.teams) {
+		return false
+	}
+	if why := dropReason(pr, t.cfg.User, true, t.cfg.IncludeDrafts); !byHand && why != "" {
+		t.skipOnce(key, why)
 		return false
 	}
 	if pr.HeadRepo != pr.Repo {
